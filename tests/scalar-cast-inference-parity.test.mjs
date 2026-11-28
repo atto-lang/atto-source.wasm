@@ -172,7 +172,7 @@ const ids = [...positive, ...negative, ...overflowTrap].map(row => row[0]);
 
 test("scalar cast/inference corpus integrity and negative mutation checks (host-only)", () => {
   assert.equal(ids.length, new Set(ids).size, "duplicate scalar case ID");
-  assert.equal(positive.length, 53);
+  assert.equal(positive.length, 55);
   assert.equal(negative.length, 36);
   assert.equal(overflowTrap.length, 2);
   for (const [id, source] of [...positive, ...negative, ...overflowTrap]) {
