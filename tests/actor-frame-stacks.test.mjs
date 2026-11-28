@@ -433,7 +433,12 @@ test("bounded two-execution transition refinement", () => {
       checkState(a, turn, tasks, state);
     }
     if (expected === null) {
-      assert.throws(() => execute(edge), Error, JSON.stringify({state, edge}));
+      // Only a concrete arena authority denial counts, not an incidental
+      // harness TypeError, assertion, or unrelated runtime exception.
+      assert.throws(() => execute(edge), {
+        name: "Error",
+        message: /^(actor already admitted|actor turn authority required|actor stack already active|active actor stack execution authority required|actor stack execution must suspend or finish before endTurn|foreign, stale or consumed actor stack resume ticket|actor stack resume requires a new physical turn|foreign or stale actor stack execution)$/
+      }, JSON.stringify({state, edge}));
       checkState(a, turn, tasks, state);
     } else {
       execute(edge);
