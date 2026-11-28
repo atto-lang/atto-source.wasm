@@ -24,6 +24,22 @@ const cases=[
 }`,44]
 ];
 
+// Require genuine guest results for the normalized Record marker, not
+// merely successful source preflight or a constant-returning mock compiler.
+const markerCases = [
+  ['inferred colon', 'const r=(a:40,b:2);return r.a+r.b;',42],
+  ['marked colon', 'const r=(:,a:40,b:2);return r.a+r.b;',42],
+  ['inferred equals', 'const r=(a=40,b=2);return r.a+r.b;',42],
+  ['marked equals', 'const r=(:,a=40,b=2);return r.a+r.b;',42],
+  ['capture', 'const a=40;const b=2;const r=(:,a,b);return r.a+r.b;',42],
+  ['explicit capture', 'const a=40;const b=2;const r=(:, :a,:b);return r.a+r.b;',42],
+  ['nested marker', 'const r=(:,inner:(:,x:45));return r.inner.x;',45],
+  ['empty marker', 'const Record<infer R> r=(:);const Record<R> s={};return 46;',46],
+  ['canonical slots', 'const r=(:,c:3,a:1,b:2);return r.a+10*r.b+100*r.c;',321],
+  ['reordered slots', 'const r=(b=2,c:3,a=1);return r.a+10*r.b+100*r.c;',321],
+].map(([name,body,expected])=>[name,'pub fnc main():int{'+body+'}',expected]);
+cases.push(...markerCases);
+
 const rejectedCases=[
   ['duplicate explicit field',`pub fnc main():int{
     const row=infer record{x:1,x:2};
@@ -36,7 +52,17 @@ const rejectedCases=[
   ['missing spread binding',`pub fnc main():int{
     const row=infer record{...missing,y:2};
     return row.y;
-  }`]
+  }`],
+  ...[
+    ['empty comma marker','const r=(:,);'],
+    ['duplicate mixed separators','const r=(:,a:1,a=2);'],
+    ['missing lexical capture','const r=(:,missing);'],
+    ['forward lexical capture','const r=(:,a);const a=42;'],
+    ['positional record item','const r=(:,a:1,2);'],
+    ['bare capture on RHS','const a=42;const r=(:,a: :a);'],
+    ['wrong key domain','const r=(:, "first name"=1);'],
+    ['wrong wrapper','const Tuple r=(:,a:1);'],
+  ].map(([name,body])=>[name,'pub fnc main():int{'+body+'return 0;}'])
 ];
 
 const compiler=process.env.ORESLANG_LLVM_COMPILER;
@@ -79,7 +105,7 @@ test('exact LLVM compiler produces real inferred aggregate wasm32 guests', {
   const actualDigest=createHash('sha256').update(compilerSnapshot.bytes).digest('hex');
   assert.equal(actualDigest,digest,
     'compiler executable bytes differ from the independent expected SHA-256');
-  assert.deepEqual(cases.map(x=>x[2]),[42,43,44],
+  assert.deepEqual(cases.map(x=>x[2]),[42,43,44,42,42,42,42,42,42,45,46,321,321],
     'different programs must not all accept an arbitrary constant-returning compiler');
   for(const [name,sourceText,expected] of cases){
     const dir=await mkdtemp(join(tmpdir(),'atto-wasm-aggregate-'));
