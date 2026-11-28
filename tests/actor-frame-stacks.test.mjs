@@ -290,3 +290,67 @@ test("caller-owned frame reads preserve bytes and physical turn authority", () =
   a.endTurn(next);
   a.retire();
 });
+
+// Forward-port the remaining targeted denial-order cases from #189.
+const fenceLive=(a,t,value=42)=>{
+  const e=a.startStack(t),f=a.pushStackFrame(t,e,4);
+  a.writeStackFrame(t,e,f,Uint8Array.of(value,2,3,4));
+  return {e,f};
+};
+const fenceDone=(a,t,{e,f})=>{
+  a.popStackFrame(t,e,f);
+  a.finishStack(t,e);
+};
+
+test("a suspended execution cannot resume in its issuing physical actor turn",()=>{
+  const a=arena(2101),t1=a.beginTurn(),task=fenceLive(a,t1);
+  const ticket=a.suspendStack(t1,task.e);
+  for(let attempt=0;attempt<3;attempt++){
+    assert.throws(()=>a.resumeStack(t1,ticket),/requires a new physical turn/);
+    assert.throws(()=>a.readStackFrame(t1,task.e,task.f),/active actor stack execution authority/);
+    assert.equal(a.stackExecutionCount,1);
+    assert.equal(a.stackBytesInUse,4);
+  }
+  a.endTurn(t1);
+  const t2=a.beginTurn();
+  assert.equal(a.resumeStack(t2,ticket),task.e);
+  assert.deepEqual([...a.readStackFrame(t2,task.e,task.f)],[42,2,3,4]);
+  fenceDone(a,t2,task);
+  a.endTurn(t2);a.retire();
+});
+
+test("independent suspended executions cannot leapfrog a physical turn",()=>{
+  const a=arena(2102),t1=a.beginTurn();
+  const first=fenceLive(a,t1,17),receipt1=a.suspendStack(t1,first.e);
+  const second=fenceLive(a,t1,23),receipt2=a.suspendStack(t1,second.e);
+  assert.equal(a.stackExecutionCount,2);
+  for(const receipt of [receipt1,receipt2]){
+    assert.throws(()=>a.resumeStack(t1,receipt),/new physical turn/);
+  }
+  a.endTurn(t1);
+  const t2=a.beginTurn();
+  assert.equal(a.resumeStack(t2,receipt2),second.e);
+  assert.equal(a.readStackFrame(t2,second.e,second.f)[0],23);
+  assert.throws(()=>a.resumeStack(t2,receipt1),/already active/);
+  fenceDone(a,t2,second);
+  assert.equal(a.resumeStack(t2,receipt1),first.e);
+  assert.equal(a.readStackFrame(t2,first.e,first.f)[0],17);
+  fenceDone(a,t2,first);
+  assert.equal(a.stackExecutionCount,0);
+  a.endTurn(t2);a.retire();
+});
+
+test("cancellation after denied early resume revokes ticket and stack bytes",()=>{
+  const a=arena(2104),t=a.beginTurn(),task=fenceLive(a,t,88);
+  const ticket=a.suspendStack(t,task.e);
+  assert.throws(()=>a.resumeStack(t,ticket),/new physical turn/);
+  a.cancelStack(t,task.e);
+  assert.equal(a.stackBytesInUse,0);
+  assert.equal(a.stackExecutionCount,0);
+  assert.throws(()=>a.resumeStack(t,ticket),/stale or consumed/);
+  const replacement=fenceLive(a,t,7);
+  assert.deepEqual([...a.readStackFrame(t,replacement.e,replacement.f)],[7,2,3,4]);
+  assert.throws(()=>a.readStackFrame(t,replacement.e,task.f),/foreign, stale or non-top/);
+  fenceDone(a,t,replacement);
+  a.endTurn(t);a.retire();
+});
