@@ -23,7 +23,7 @@ test("state-region data descriptor snapshot never invokes Proxy get traps",()=>{
  assert.equal(out.loanId,17);
  assert.equal(Object.isFrozen(out),true);
  assert.equal(gets,0);
- // One descriptor per actual own key, no redundant second reads. The\n // separate unknown/forbidden-field tests exercise present authority fields.\n assert.deepEqual(descriptors,Reflect.ownKeys(input));
+ assert.deepEqual(descriptors,[...Reflect.ownKeys(input), "regionId", "regionGeneration", "runtimeDomain", "executionId", "executionSlot", "executionGeneration"]);
 });
 
 test("changing get traps cannot forge matching borrow/release physical authority",()=>{
@@ -40,4 +40,15 @@ test("changing get traps cannot forge matching borrow/release physical authority
   get(){throw Error("untrusted accessor");}
  });
  assert.throws(()=>stateRegionRequirement(bad),/accessor forbidden/);
+});
+
+
+test("hidden configurable physical authority cannot bypass the ownKeys scan",()=>{
+ const input={...record(),executionId:42};let gets=0;
+ const proxy=new Proxy(input,{
+  ownKeys(target){return Reflect.ownKeys(target).filter(key=>key!=="executionId");},
+  get(){gets++;throw Error("untrusted get trap");}
+ });
+ assert.throws(()=>stateRegionRequirement(proxy),/must not contain executionId/);
+ assert.equal(gets,0);
 });

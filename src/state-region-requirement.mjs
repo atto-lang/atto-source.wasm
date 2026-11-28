@@ -13,67 +13,80 @@ export function stateRegionRequirement(record) {
     "contractVersion", "regionBinding", "executionBinding", "generationFence",
     "loanId", "place", "kind", "action"
   ];
-  const forbidden = new Set([
-    "regionId", "regionGeneration", "runtimeDomain", "executionId",
-    "executionSlot", "executionGeneration"
-  ]);
-  // One descriptor snapshot avoids re-reading guest-facing
-  // objects through Proxy get traps between validation and normalization.
-  // It is a validated receipt, never a capability granting heap access.
-  const descriptors = Object.getOwnPropertyDescriptors(record);
-  for (const name of Reflect.ownKeys(descriptors)) {
-    if (forbidden.has(name)) {
-      throw new TypeError("compile-time requirement must not contain " + name);
-    }
-    if (!allowedFields.includes(name)) {
-      throw new TypeError("unknown state-region requirement field: " + String(name));
-    }
-  }
+  // Copy each required DATA descriptor exactly once. Never reread the source
+  // record: a Proxy get trap can return valid text during validation and a
+  // different identity when the compiled requirement is materialized.
+  const snapshot = Object.create(null);
   for (const name of allowedFields) {
-    const descriptor = descriptors[name];
+    const descriptor = Object.getOwnPropertyDescriptor(record, name);
     if (!descriptor) {
       throw new TypeError("missing own state-region requirement field: " + name);
     }
     if (!Object.hasOwn(descriptor, "value")) {
       throw new TypeError("state-region requirement accessor forbidden: " + name);
     }
+    snapshot[name] = descriptor.value;
   }
-  const value = name => descriptors[name].value;
-  if (value("contractVersion") !== "1.0") {
+  if (snapshot.contractVersion !== "1.0") {
     throw new TypeError("unsupported state-region requirement version");
   }
-  if (typeof value("regionBinding") !== "string" ||
-      value("regionBinding").trim().length === 0) {
+  if (typeof snapshot.regionBinding !== "string" ||
+      snapshot.regionBinding.trim().length === 0) {
     throw new TypeError("state-region requirement needs a region binding");
   }
-  if (value("executionBinding") !== "current-logical-execution") {
+  if (snapshot.executionBinding !== "current-logical-execution") {
     throw new TypeError("state-region requirement must bind current logical execution");
   }
-  if (value("generationFence") !== true) {
+  if (snapshot.generationFence !== true) {
     throw new TypeError("state-region requirement must be generation fenced");
   }
-  if (!Number.isSafeInteger(value("loanId")) || value("loanId") <= 0) {
+  if (!Number.isSafeInteger(snapshot.loanId) || snapshot.loanId <= 0) {
     throw new TypeError("state-region requirement loanId must be positive");
   }
-  if (typeof value("place") !== "string" || value("place").trim().length === 0) {
+  if (typeof snapshot.place !== "string" || snapshot.place.trim().length === 0) {
     throw new TypeError("state-region requirement needs a nonblank place");
   }
-  if (value("kind") !== "read" && value("kind") !== "write") {
+  if (snapshot.kind !== "read" && snapshot.kind !== "write") {
     throw new TypeError("invalid state-region requirement access kind");
   }
-  if (value("action") !== "borrow" && value("action") !== "release") {
+  if (snapshot.action !== "borrow" && snapshot.action !== "release") {
     throw new TypeError("invalid state-region requirement action");
+  }
+
+  const allowed = new Set([
+    "contractVersion", "regionBinding", "executionBinding", "generationFence",
+    "loanId", "place", "kind", "action"
+  ]);
+  for (const name of Reflect.ownKeys(record)) {
+    if (!allowed.has(name) && ![
+      "regionId", "regionGeneration", "runtimeDomain", "executionId",
+      "executionSlot", "executionGeneration"
+    ].includes(name)) {
+      throw new TypeError("unknown state-region requirement field: " + String(name));
+    }
+  }
+
+  const forbidden = [
+    "regionId", "regionGeneration", "runtimeDomain", "executionId",
+    "executionSlot", "executionGeneration"
+  ];
+  // A Proxy can hide a configurable forbidden key from ownKeys. Probe each
+  // physical authority descriptor explicitly; do not perform property gets.
+  for (const name of forbidden) {
+    if (Object.getOwnPropertyDescriptor(record, name)) {
+      throw new TypeError("compile-time requirement must not contain " + name);
+    }
   }
 
   return Object.freeze({
     contractVersion: "1.0",
-    regionBinding: value("regionBinding"),
+    regionBinding: snapshot.regionBinding,
     executionBinding: "current-logical-execution",
     generationFence: true,
-    loanId: value("loanId"),
-    place: value("place"),
-    kind: value("kind"),
-    action: value("action")
+    loanId: snapshot.loanId,
+    place: snapshot.place,
+    kind: snapshot.kind,
+    action: snapshot.action
   });
 }
 
