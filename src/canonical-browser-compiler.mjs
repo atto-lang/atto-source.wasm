@@ -1,4 +1,5 @@
 /** ABI v2 bridge for oreslang-source.rs/browser. Wasm + typed-IR ESM targets. */
+import {invalidSourceUtf16Offset} from "./source-unicode-identifiers.mjs";
 export const COMPILER_ABI = 2;
 const MAX_GUEST_BYTES = 1 << 20;
 const encoder = new TextEncoder();
@@ -33,13 +34,24 @@ export async function createCompiler(compilerBytes) {
   let poisoned = null;
   return {
     compile(source, target = 'wasm', verification = 'ordinary') {
-      if (!['ordinary','strict'].includes(verification)) throw new TypeError('unsupported verification profile');
+      if (!['ordinary','strict','counted-ready-v1','explicit-rebinding'].includes(verification)) throw new TypeError('unsupported verification profile');
+      if (verification === 'explicit-rebinding' && (target !== 'wasm' || typeof api.compile_explicit_rebinding !== 'function'))
+        throw new Error('E_EXPLICIT_REBIND_UNSUPPORTED: compiler lacks explicit binding Wasm ABI');
       if (verification === 'strict' && (target !== 'wasm' || typeof api.compile_strict_i64 !== 'function'))
         throw new Error('E_VERIFY_UNSUPPORTED: compiler lacks strict i64 Wasm ABI');
+      if (verification === 'counted-ready-v1' && (target !== 'wasm' || typeof api.compile_counted_ready_v1 !== 'function'))
+        throw new Error('E_COUNTED_READY_UNSUPPORTED: compiler lacks explicit counted-ready Wasm ABI');
       if (!['wasm', 'javascript'].includes(target)) throw new TypeError('unsupported compiler target');
       if (target === 'javascript' && typeof api.compile_js !== 'function') throw new Error('Compiler has no JavaScript emitter');
       if (poisoned) throw new Error(`Compiler instance unusable after an internal fault (${poisoned})`);
       if (typeof source !== 'string') throw new TypeError('source must be a string');
+      // UTF-8 encoding replaces lone surrogates with U+FFFD; reject instead
+      // so the exact input is never silently changed before compilation.
+      if (source.length > capacity)
+        return { ok: false, diagnostics: [{ line: 1, column: 1, message: `E_SOURCE_LIMIT: source exceeds ${capacity} UTF-8 bytes` }] };
+      const invalid = invalidSourceUtf16Offset(source);
+      if (invalid !== -1)
+        return { ok: false, diagnostics: [{ line: 1, column: 1, message: `E_SOURCE_UTF16: malformed UTF-16 at code-unit offset ${invalid}` }] };
       const bytes = encoder.encode(source);
       if (bytes.length > capacity) {
         return { ok: false, diagnostics: [{ line: 1, column: 1, message: `E_SOURCE_LIMIT: source exceeds ${capacity} UTF-8 bytes` }] };
@@ -48,7 +60,7 @@ export async function createCompiler(compilerBytes) {
       if (pointer < 0 || pointer + bytes.length >= api.memory.buffer.byteLength) throw new Error('Compiler input memory bounds violated');
       new Uint8Array(api.memory.buffer, pointer, bytes.length).set(bytes);
       let status;
-      try { status = (verification === 'strict' ? api.compile_strict_i64 : target === 'javascript' ? api.compile_js : api.compile)(bytes.length); }
+      try { status = (verification === 'explicit-rebinding' ? api.compile_explicit_rebinding : verification === 'strict' ? api.compile_strict_i64 : verification === 'counted-ready-v1' ? api.compile_counted_ready_v1 : target === 'javascript' ? api.compile_js : api.compile)(bytes.length); }
       catch (error) { poisoned = error.message; throw new Error(`Compiler internal fault: ${error.message}`); }
       if (status !== 0) {
         const diagnostic = {

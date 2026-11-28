@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {mkdtemp,readFile,writeFile,rm} from "node:fs/promises";
+import {mkdtemp,readFile,writeFile,rm,lstat,chmod,readdir,mkdir,symlink} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {compileOresToWasm,readBoundedRegularFile} from "../scripts/compile-ores.mjs";
@@ -11,6 +11,41 @@ import {runIsolatedCoreGuest} from "../src/isolated-runner.mjs";
 const cases=JSON.parse(await readFile(
   new URL("../contracts/optional-formal-order-v1/cases.json",import.meta.url),"utf8"));
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
+
+// Only call on a fresh test-owned mkdtemp root after the compiler/guest exits.
+// Production release directories deliberately use 0500. Restore directory
+// owner write permission solely for test teardown; never chmod a symlink.
+async function removeTestTree(root){
+  async function unlock(dir){
+    const info=await lstat(dir);
+    if(!info.isDirectory()||info.isSymbolicLink())return;
+    await chmod(dir,0o700);
+    for(const entry of await readdir(dir))await unlock(join(dir,entry));
+  }
+  await unlock(root);
+  await rm(root,{recursive:true,force:true});
+}
+
+test("test teardown removes sealed directories without chmod through symlinks",async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"atto-formal-cleanup-"));
+  const outside=await mkdtemp(join(tmpdir(),"atto-formal-outside-"));
+  try{
+    const sealed=join(dir,"sealed");
+    await mkdir(sealed);
+    await writeFile(join(sealed,"artifact.json"),"{}",{mode:0o400});
+    await chmod(sealed,0o500);
+    await chmod(outside,0o500);
+    await symlink(outside,join(dir,"outside-link"));
+    await removeTestTree(dir);
+    await assert.rejects(()=>lstat(dir),{code:"ENOENT"});
+    assert.equal((await lstat(outside)).mode&0o777,0o500);
+  }finally{
+    await chmod(outside,0o700);
+    await rm(outside,{recursive:true,force:true});
+    try{await lstat(dir);await removeTestTree(dir)}catch(e){if(e.code!=="ENOENT")throw e}
+  }
+});
+
 const compiler=process.env.ORESLANG_LLVM_COMPILER;
 const required=process.env.ORESLANG_FORMAL_ORDER_PARITY_REQUIRED==="1" ||
   process.env.ORESLANG_REQUIRE_REAL_COMPILER==="1";
@@ -70,5 +105,5 @@ test("real pinned LLVM compiler to Wasm guests execute both required scalar form
       assert.equal(sha(await readFile(input)),item.sha256,
         item.id+": compiler mutated source");
     }
-  }finally{await rm(dir,{recursive:true,force:true})}
+  }finally{await removeTestTree(dir)}
 });

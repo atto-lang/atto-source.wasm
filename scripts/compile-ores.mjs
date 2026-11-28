@@ -5,6 +5,9 @@
  */
 import {spawnSync} from "node:child_process";
 import {types} from "node:util";
+import {snapshotGuestBytes} from "../src/snapshot-guest-bytes.mjs";
+import {rejectBidirectionalSourceControls} from "./source-bidi-admission.mjs";
+import {scalarAt,isSourceNameStart,sourceNameEnd} from "../src/source-unicode-identifiers.mjs";
 import {constants} from "node:fs";
 import {createHash} from "node:crypto";
 import {writeFile,mkdir,mkdtemp,rm,rename,realpath,stat,open} from "node:fs/promises";
@@ -27,7 +30,8 @@ const MAX_SOURCE_BYTES=1024*1024,MAX_COMPILER_BYTES=256*1024*1024,MAX_WASM_BYTES
 // scalar Wasm with incomplete source provenance. This is an admission scanner,
 // not a substitute for parsing or linking modules.
 export function assertScalarSourceHasNoImports(bytes){
- const source=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+ rejectSourceTerminalControls(bytes);
+ const source=rejectBidirectionalSourceControls(bytes);
  // A NUL byte is invalid source, even if a downstream scalar compiler
  // chooses to truncate or ignore it before resolving the source graph.
  if(source.includes("\0"))throw Error("NUL byte in Oreslang source");
@@ -38,7 +42,7 @@ export function assertScalarSourceHasNoImports(bytes){
    // A CR-only line ending is still a new source line. Otherwise an import
    // after \\r could be hidden from this pre-publication admission check.
    i+=2;
-   while(i<source.length&&!["\r","\n","\u2028","\u2029"].includes(source[i]))i++;
+   while(i<source.length&&!["\r","\n","\u0085","\u2028","\u2029"].includes(source[i]))i++;
    continue;
   }
   if(ch==="/"&&next==="*"){
@@ -66,9 +70,9 @@ export function assertScalarSourceHasNoImports(bytes){
    if(!closed)throw Error("unterminated Oreslang string or character literal");
    continue;
   }
-  if(/[A-Za-z_]/.test(ch)){
-   const begin=i++;
-   while(i<source.length&&/[A-Za-z0-9_]/.test(source[i]))i++;
+  if(isSourceNameStart(scalarAt(source,i))){
+   const begin=i;
+   i=sourceNameEnd(source,i);
    if(source.slice(begin,i)==="import")
     throw Error("source imports require verified complete Wasm module graph");
    continue;
@@ -108,6 +112,16 @@ function physicalSourceByteLength(input) {
  throw new TypeError("WASM source preflight requires byte input");
 }
 
+// Scan exact physical bytes using the existing intrinsic-backed admission primitive.
+export function rejectSourceTerminalControls(sourceBytes) {
+ const length=physicalSourceByteLength(sourceBytes);
+ if(length>MAX_SOURCE_BYTES) throw new RangeError("WASM terminal-control preflight byte budget exceeded");
+ const bytes=snapshotGuestBytes(sourceBytes,MAX_SOURCE_BYTES);
+ for(let i=0;i<bytes.length;i++) {
+  if(bytes[i]===0x1b || bytes[i]===0x7f)
+   throw Error("SOURCE_TERMINAL_CONTROL: ESC/DEL in source at byte "+i);
+ }
+}
 function tupleV2Tokens(sourceBytes){
  // Exported source-admission gates can be called before the CLI's bounded file
  // snapshot. Enforce the same byte budget before decode or token allocation.
@@ -116,7 +130,8 @@ function tupleV2Tokens(sourceBytes){
   throw new TypeError("WASM source preflight requires byte input");
  if(physicalLength>MAX_SOURCE_BYTES)
   throw new RangeError("WASM source preflight byte budget exceeded");
- const text=new TextDecoder("utf-8",{fatal:true}).decode(sourceBytes);
+ rejectSourceTerminalControls(sourceBytes);
+ const text=rejectBidirectionalSourceControls(sourceBytes);
  // Unicode decoding alone does not reject raw NUL. Check before any tokenizer
  // can erase a comment or quoted literal, and prior to compiler invocation or
  // staging. The byte budget above bounds this conversion and its allocation.
@@ -132,7 +147,6 @@ function tupleV2Tokens(sourceBytes){
    throw new RangeError("WASM source preflight token budget exceeded");
   tokens.push(token);
  };
- const idStart=c=>/[A-Za-z_]/.test(c), idPart=c=>/[A-Za-z0-9_]/.test(c);
  for(let i=0;i<text.length;){
   const c=text[i];
   // U+0085 (NEL) is AttoLang whitespace and a //-comment boundary, but
@@ -163,8 +177,8 @@ function tupleV2Tokens(sourceBytes){
    if(!closed)throw Error("unterminated source literal at byte "+start);
    continue;
   }
-  if(idStart(c)){
-   const start=i++;while(i<text.length&&idPart(text[i]))i++;
+  if(isSourceNameStart(scalarAt(text,i))){
+   const start=i;i=sourceNameEnd(text,i);
    pushToken({text:text.slice(start,i),offset:start,id:true});continue;
   }
   pushToken({text:c,offset:i,id:false});i++;
@@ -178,13 +192,30 @@ function tupleV2Tokens(sourceBytes){
  * remains responsible for full grammar and type checking. A bridge-only
  * rejection is never evidence of native compiler semantic parity.
  */
-export function rejectRetiredSourceOperators(sourceBytes){
+export function rejectRetiredSourceOperators(sourceBytes,operatorProfile="legacy"){
+ if(!["legacy","canonical-i64-v5"].includes(operatorProfile))
+  throw Error("unknown source operator profile");
  const tokens=tupleV2Tokens(sourceBytes);
+ const canonical=operatorProfile==="canonical-i64-v5";
+ const raw=canonical?new TextDecoder("utf-8",{fatal:true}).decode(sourceBytes):"";
  for(let i=0;i<tokens.length;i++){
   const token=tokens[i];
   if(token.id || (token.text!=="%" && token.text!=="^"))continue;
   const isDouble=token.text==="^" && tokens[i+1]?.text==="^" &&
     !tokens[i+1]?.id && tokens[i+1].offset===token.offset+1;
+  // Only the explicit canonical profile delegates adjacent binary XOR.
+  // Reject triple carets and the unapproved compound spelling.
+  if(canonical && isDouble &&
+     !(tokens[i+2]?.offset===token.offset+2 &&
+       ["^","="].includes(tokens[i+2]?.text))) { i++; continue; }
+  if(canonical && !isDouble && token.text==="^"){
+   const previous=tokens[i-1];
+   // The tokenizer omits literals and comments. Inspect the raw gap so
+   // a hidden literal cannot turn an infix caret into a statement boundary.
+   if(previous && ["{",";"].includes(previous.text) &&
+      /^[\s\u0085]*$/u.test(raw.slice(previous.offset+1,token.offset)) &&
+      tokens[i+1]?.text!=="^") continue;
+  }
   const glyph=isDouble?"^^":token.text;
   throw Error("ATTO_REMOVED_OPERATOR: '"+glyph+
     "' is not an AttoLang source operator at offset "+token.offset);
@@ -572,7 +603,7 @@ function run(command,args,{input,cwd}={}){
  }
  return output.stdout||"";
 }
-export async function compileOresToWasm({compiler,source,output,exportName="main",clang=process.env.CLANG||"clang",compilerSha256,environment,publication="legacy",wasmLinker,checkedOverflowOperation}){
+export async function compileOresToWasm({compiler,source,output,exportName="main",clang=process.env.CLANG||"clang",compilerSha256,environment,publication="legacy",wasmLinker,checkedOverflowOperation,operatorProfile="legacy"}){
  absolute(compiler,"compiler");
  absolute(source,"source");
  absolute(output,"output");
@@ -648,7 +679,12 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
  rejectUnsupportedActorThreadSource(sourceBytes);
  // Do not delegate retired operators to an old pinned compiler that might
  // still accept them. This is preflight only, not native rejection evidence.
- rejectRetiredSourceOperators(sourceBytes);
+ if(!["legacy","canonical-i64-v5"].includes(operatorProfile))
+  throw Error("unknown source operator profile");
+ if(operatorProfile==="canonical-i64-v5" &&
+    (typeof compilerSha256!=="string" || !/^[a-f0-9]{64}$/.test(compilerSha256)))
+  throw Error("canonical-i64-v5 requires an exact compiler SHA-256 pin");
+ rejectRetiredSourceOperators(sourceBytes,operatorProfile);
  // Fail before compiler execution or artifact staging if this Wasm backend
  // does not own the requested aggregate ABI yet.
  rejectUnsupportedDurableM0Source(sourceBytes);
