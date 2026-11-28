@@ -332,9 +332,13 @@ export class ActorArena {
     if (i < 0n || n < 0n || i > BigInt(length) ||
         n > BigInt(length) - i) return NO_RANGE;
     const lower = offset + Number(i);
-    const upper = lower + Number(n);
-    const value = trustedApply(trustedSlice, this.#bytes(), [lower, upper]);
-    return Object.freeze({kind: "Some", value});
+    const countBytes = Number(n);
+    // The frame copy helper deliberately rejects zero-length copies; the
+    // optional span API instead admits an empty owned result at a valid bound.
+    const value = countBytes === 0
+      ? new trustedBytes(0)
+      : copyPrivateBytes(this.#bytes(), lower, countBytes);
+    return trustedFreeze({kind: "Some", value});
   }
 
   write(turn, handle, data) {
