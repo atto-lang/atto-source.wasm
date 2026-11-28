@@ -67,3 +67,21 @@ test("scratch span expires at actor turn and cannot reappear on next turn", () =
   a.endTurn(next);
   a.retire();
 });
+
+test("optional owned span survives backing retirement and empty results are independent", () => {
+  const arena = new ActorArena({actorId: 705, incarnation: 1});
+  const turn = arena.beginTurn();
+  const handle = arena.allocScratch(turn, 3);
+  arena.write(turn, handle, Uint8Array.of(7, 8, 9));
+  const retained = arena.tryReadBytes(turn, handle, 0, 3).value;
+  const emptyA = arena.tryReadBytes(turn, handle, 3, 0).value;
+  const emptyB = arena.tryReadBytes(turn, handle, 3, 0).value;
+  assert.notEqual(emptyA.buffer, emptyB.buffer);
+  arena.write(turn, handle, Uint8Array.of(1, 2, 3));
+  assert.deepEqual([...retained], [7, 8, 9]);
+  arena.endTurn(turn);
+  arena.retire();
+  assert.deepEqual([...retained], [7, 8, 9]);
+  assert.equal(emptyA.byteLength, 0);
+  assert.equal(emptyB.byteLength, 0);
+});
