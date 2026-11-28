@@ -34,6 +34,18 @@ const negatives = Object.freeze([
   "int <- main()\nbegin\nreturn 42;\nend. extra"
 ]);
 const scalar = (header, closer) => header + "\nbegin\n  return 42;\n" + closer + "\n";
+const angleCases = Object.freeze([
+  ["angle-braced", "fnc <int> main() { return 42; }"],
+  ["suffix-braced", "fnc main(): int { return 42; }"]
+]);
+const angleNegatives = Object.freeze([
+  "fnc <> main() { return 42; }",
+  "fnc <int main() { return 42; }",
+  "fnc <Missing> main() { return 42; }",
+  "fnc <int> main(): int { return 42; }",
+  "fnc <int> main()->int { return 42; }",
+  "fnc <int> main() {}"
+]);
 const demand = process.env.ORESLANG_RETURN_FIRST_WASM_PARITY_REQUIRED ?? "0";
 if (!["0","1"].includes(demand)) throw Error("ORESLANG_RETURN_FIRST_WASM_PARITY_REQUIRED must be 0 or 1");
 
@@ -61,6 +73,8 @@ test("source fixture matrix is unambiguously the four return-first spellings (ST
     assert.match(scalar(header,closer),/\nbegin\n  return 42;\nend/);
   }
   assert.equal(negatives.length,5);
+  assert.equal(angleCases.length,2);
+  assert.equal(angleNegatives.length,6);
 });
 
 test("required real compiler identity fails closed", () => {
@@ -86,9 +100,9 @@ test("real pinned native LLVM -> wasm32 -> isolated i64 guest syntax parity",{
     const pinned=join(tmp,"compiler");
     await writeFile(pinned,bytes,{flag:"wx",mode:0o500});
     let executed=0,rejected=0;
-    for (const [name,header,closer] of cases) {
+    for (const [name,sourceText] of [...cases.map(([name,header,closer])=>[name,scalar(header,closer)]), ...angleCases]) {
       const source=join(tmp,name+".atto"),output=join(tmp,name+".wasm");
-      const sourceBytes=Buffer.from(scalar(header,closer),"utf8");
+      const sourceBytes=Buffer.from(sourceText,"utf8");
       await writeFile(source,sourceBytes,{flag:"wx",mode:0o400});
       const built=await compileOresToWasm({compiler:pinned,
         compilerSha256:hash,source,output,environment:"browser",publication:"atomic"});
@@ -104,10 +118,11 @@ test("real pinned native LLVM -> wasm32 -> isolated i64 guest syntax parity",{
       assert.equal(result.admission.hostCapabilities,0);
       executed++;
     }
-    for (let index=0;index<negatives.length;index++) {
+    const allNegatives = [...negatives,...angleNegatives];
+    for (let index=0;index<allNegatives.length;index++) {
       const source=join(tmp,"negative-"+index+".atto");
       const output=join(tmp,"negative-"+index+".wasm");
-      await writeFile(source,negatives[index],{flag:"wx",mode:0o400});
+      await writeFile(source,allNegatives[index],{flag:"wx",mode:0o400});
       const rejectedCompiler=spawnSync(pinned,["--target=wasm32",source],{
         encoding:"utf8",timeout:30000,maxBuffer:4*1024*1024,
         env:{PATH:process.env.PATH||"/usr/bin:/bin",LANG:"C.UTF-8",LC_ALL:"C.UTF-8"}
@@ -118,9 +133,9 @@ test("real pinned native LLVM -> wasm32 -> isolated i64 guest syntax parity",{
       await assert.rejects(stat(output),{code:"ENOENT"});
       rejected++;
     }
-    assert.equal(executed,12);
-    assert.equal(rejected,5);
-    console.log("RETURN_FIRST_WASM32_EXECUTED=12 NATIVE_REJECTIONS=5 LLVM_HEAD="+llvmHead+
+    assert.equal(executed,14);
+    assert.equal(rejected,11);
+    console.log("RETURN_FIRST_WASM32_EXECUTED=14 NATIVE_REJECTIONS=11 LLVM_HEAD="+llvmHead+
       " WASM_HEAD="+wasmHead+" JAVA_DIFFERENTIAL=NOT_EXECUTED");
   }finally{
     await cleanupRealCompilerWorkspace(tmp);
