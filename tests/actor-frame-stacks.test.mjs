@@ -354,3 +354,119 @@ test("cancellation after denied early resume revokes ticket and stack bytes",()=
   fenceDone(a,t,replacement);
   a.endTurn(t);a.retire();
 });
+
+
+// Exhaustive finite-state refinement check: two named logical executions,
+// one frame each, and one physical turn. S = suspended in issuing turn,
+// P = suspended after that turn has ended. The abstract model deliberately
+// has no implementation token identities or byte buffers.
+test("bounded two-execution transition refinement", () => {
+  const actions = [["begin"], ["end"], ...["start", "suspend", "resume", "cancel", "finish"]
+    .flatMap(op => [[op, 0], [op, 1]])];
+  const initial = [0, "0", "0"];
+  const key = s => s.join(",");
+  function transition(state, [op, i]) {
+    const [turn, ...slots] = state;
+    const active = slots.indexOf("A"), slot = slots[i];
+    if (op === "begin") return turn ? null : [1, ...slots];
+    if (op === "end")
+      return !turn || active !== -1 ? null : [0, ...slots.map(v => v === "S" ? "P" : v)];
+    if (!turn) return null;
+    if (op === "start" && slot === "0" && active === -1) slots[i] = "A";
+    else if (op === "suspend" && slot === "A") slots[i] = "S";
+    else if (op === "resume" && slot === "P" && active === -1) slots[i] = "A";
+    else if (op === "cancel" && slot !== "0") slots[i] = "0";
+    else if (op === "finish" && slot === "A") slots[i] = "0";
+    else return null;
+    return [turn, ...slots];
+  }
+  function checkState(a, turn, tasks, state) {
+    const [open, ...slots] = state;
+    assert.equal(turn !== null, Boolean(open));
+    assert.ok(slots.filter(v => v === "A").length <= 1);
+    if (!open) assert.ok(slots.every(v => v === "0" || v === "P"));
+    const live = slots.filter(v => v !== "0").length;
+    assert.equal(a.stackExecutionCount, live);
+    assert.equal(a.stackBytesInUse, live * 4);
+    for (let i = 0; i < 2; i++) {
+      assert.equal(tasks[i] !== null, slots[i] !== "0");
+      if (slots[i] === "A") {
+        assert.deepEqual([...a.readStackFrame(turn, tasks[i].e, tasks[i].f)],
+          [17 + i, 2, 3, 4]);
+      } else if (open && tasks[i]) {
+        assert.throws(() => a.readStackFrame(turn, tasks[i].e, tasks[i].f),
+          /active actor stack execution authority/);
+      }
+    }
+  }
+  function replay(path, edge, expected) {
+    const a = arena(2201);
+    let turn = null, state = initial;
+    const tasks = [null, null];
+    function execute([op, i]) {
+      const task = tasks[i];
+      switch (op) {
+        case "begin": turn = a.beginTurn(); break;
+        case "end": a.endTurn(turn); turn = null; break;
+        case "start": tasks[i] = fenceLive(a, turn, 17 + i); break;
+        case "suspend": {
+          const ticket = a.suspendStack(turn, task?.e);
+          task.ticket = ticket; break;
+        }
+        case "resume": {
+          const actual = a.resumeStack(turn, task?.ticket);
+          assert.equal(actual, task.e); break;
+        }
+        case "cancel": a.cancelStack(turn, task?.e); tasks[i] = null; break;
+        case "finish":
+          a.popStackFrame(turn, task?.e, task?.f);
+          a.finishStack(turn, task.e);
+          tasks[i] = null; break;
+        default: assert.fail("unknown model action");
+      }
+    }
+    for (const action of path) {
+      const next = transition(state, action);
+      assert.notEqual(next, null);
+      execute(action);
+      state = next;
+      checkState(a, turn, tasks, state);
+    }
+    if (expected === null) {
+      assert.throws(() => execute(edge), Error, JSON.stringify({state, edge}));
+      checkState(a, turn, tasks, state);
+    } else {
+      execute(edge);
+      checkState(a, turn, tasks, expected);
+    }
+    // Clean up every concrete replay, including denied operations.
+    if (turn === null) turn = a.beginTurn();
+    for (const task of tasks) if (task) a.cancelStack(turn, task.e);
+    a.endTurn(turn);
+    a.retire();
+    assert.equal(a.stackExecutionCount, 0);
+    assert.equal(a.stackBytesInUse, 0);
+  }
+  const queue = [{state: initial, path: []}];
+  const seen = new Set([key(initial)]);
+  let accepted = 0, denied = 0;
+  for (let i = 0; i < queue.length; i++) {
+    const {state, path} = queue[i];
+    for (const edge of actions) {
+      // The test harness names two slots: starting in an already occupied
+      // slot would create a third logical execution, outside this model.
+      if (edge[0] === "start" && state[edge[1] + 1] !== "0") continue;
+      const next = transition(state, edge);
+      replay(path, edge, next);
+      if (next === null) { denied++; continue; }
+      accepted++;
+      if (!seen.has(key(next))) {
+        seen.add(key(next));
+        queue.push({state: next, path: [...path, edge]});
+      }
+    }
+  }
+  assert.equal(seen.size, 19);
+  assert.equal(accepted, 59);
+  assert.equal(denied, 143);
+});
