@@ -171,3 +171,26 @@ test('external callers cannot raise or suppress the fixed 512-work threshold', (
     });
   assert.equal(count, 4);
 });
+
+test('short redispatches cannot bypass task-owned checkpoint phase', () => {
+  for (const interval of [128, 512]) {
+    const meter = new BatchedCooperationMeter(interval);
+    let total=0, polls=0;
+    for(let turn=0;turn<10000;turn++){
+      meter.begin_dispatch();
+      assert.equal(meter.completed,0);
+      assert.equal(meter.phase,total%interval);
+      for(let i=1;i<=127;i++){
+        ++total;
+        const due=meter.commit_batch(1, ({completed,overdue})=>{
+          assert.equal(completed,i);
+          assert.equal(overdue,false);
+          ++polls;
+        });
+        assert.equal(due,total%interval===0);
+      }
+      assert.equal(meter.completed,127);
+    }
+    assert.equal(polls,Math.floor(total/interval));
+  }
+});
