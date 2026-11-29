@@ -1,3 +1,4 @@
+import {lexicalTokensForPreflight} from "./atto-template-preflight-tokens.mjs";
 /**
  * Experimental, explicit end-to-end bridge:
  * native AttoLang/legacy source (.atto/.ores -> LLVM IR) -> clang wasm32 -> Wasm module.
@@ -141,50 +142,7 @@ function tupleV2Tokens(sourceBytes){
   const offset=new TextEncoder().encode(text.slice(0,nul)).byteLength;
   throw Error("WASM source preflight contains NUL byte at byte offset "+offset);
  }
- const tokens=[];
- const MAX_SOURCE_TOKENS=100_000;
- const pushToken=token=>{
-  if(tokens.length>=MAX_SOURCE_TOKENS)
-   throw new RangeError("WASM source preflight token budget exceeded");
-  tokens.push(token);
- };
- for(let i=0;i<text.length;){
-  const c=text[i];
-  // U+0085 (NEL) is AttoLang whitespace and a //-comment boundary, but
-  // JavaScript /\\s/ excludes it. Treat it consistently or unsupported
-  // declarations can be split into punctuation tokens and evade preflight.
-  if(/\s/.test(c)||c==="\u0085"){i++;continue}
-  if(c==="/"&&text[i+1]==="/"){
-   i+=2;while(i<text.length&&!["\n","\r","\u0085","\u2028","\u2029"].includes(text[i]))i++;continue;
-  }
-  if(c==="/"&&text[i+1]==="*"){
-   const start=i;i+=2;let depth=1;
-   while(i<text.length&&depth){
-    if(text[i]==="/"&&text[i+1]==="*"){if(++depth>128)throw Error("block comment nesting too deep at byte "+start);i+=2}
-    else if(text[i]==="*"&&text[i+1]==="/"){depth--;i+=2}
-    else i++;
-   }
-   if(depth)throw Error("unterminated block comment at byte "+start);
-   continue;
-  }
-  if(c==="\""||c==="'"){
-   const quote=c;const start=i++;let escaped=false,closed=false;
-   while(i<text.length){
-    const q=text[i++];
-    if(escaped){escaped=false;continue}
-    if(q==="\\"){escaped=true;continue}
-    if(q===quote){closed=true;break}
-   }
-   if(!closed)throw Error("unterminated source literal at byte "+start);
-   continue;
-  }
-  if(isSourceNameStart(scalarAt(text,i))){
-   const start=i;i=sourceNameEnd(text,i);
-   pushToken({text:text.slice(start,i),offset:start,id:true});continue;
-  }
-  pushToken({text:c,offset:i,id:false});i++;
- }
- return tokens;
+ return lexicalTokensForPreflight(text);
 }
 
 /**
