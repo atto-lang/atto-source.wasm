@@ -86,7 +86,7 @@ export function rejectUnsupportedActorThreadSource(snapshot) {
   // boundary; plain identifiers and property references must remain valid.
   const supervisorModifiers = new Set([
     "pub", "private", "shared", "untrusted", "serial", "abstract",
-    "transform", "pipe", "http", "tcp", "websocket", "stream", "unary"
+    "transform", "pipe", "http", "tcp", "ws", "websocket", "stream", "unary", "internal", "external"
   ]);
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i] === "@" && tokens[i+1] === "ActorMaxThreads")
@@ -142,6 +142,19 @@ export function rejectUnsupportedActorThreadSource(snapshot) {
           throw Error("WASM source actor execution unsupported: no guest actor scheduler; HTTP_ACTOR_BACKEND_UNSUPPORTED: missing HTTP request/message lifetime and physical shutdown lowering");
         throw Error("WASM source actor execution unsupported: no guest actor scheduler");
       }
+    }
+    // These nominal declaration families require separate CONTROL, actor
+    // activation. Ordinary enum declarations remain compiler-owned; only
+    // the reserved MaxActorThreads enum is denied by this actor policy.
+    // Do not mistake contextual identifiers
+    // or ordinary scalar calls for declarations.
+    if(tokens[i]==="define") {
+      let j=i+1;
+      while(j<tokens.length && supervisorModifiers.has(tokens[j]))j++;
+      const kind=tokens[j], next=tokens[j+1];
+      const unsupported=kind==="proxy"&&next==="actor"?"proxy actor":
+        ["grain","scheduler","mailman","protocol","service"].includes(kind)?kind:null;
+      if(unsupported)throw Error("WASM DECL_KIND_UNSUPPORTED: "+unsupported+" requires verified nominal identity/ownership lowering");
     }
     // The Java frontend also accepts bare "actor A1 as ... end",
     // "actor fnc ..." and "fnc actor ..." declaration families.

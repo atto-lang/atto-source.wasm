@@ -72,6 +72,23 @@ export function assertSelectFrontendRejection(frontend) {
     throw Error("select rejection did not come from the LLVM async/channel/select capability gate");
   return true;
 }
+export function assertStateInjectionFrontendRejection(frontend, expectedAnnotation) {
+  assertNativeFrontendRejection(frontend);
+  const supportedNames = new Set(["Inject", "StateBacked", "StateContainer", "MutableStateContainer"]);
+  if (!supportedNames.has(expectedAnnotation))
+    throw Error("expected state-injection annotation must be explicitly named");
+  const stderr = String(frontend.stderr || "");
+  const prefix = "oreslang-llvmc: STATE_INJECTION_UNSUPPORTED: @" +
+    expectedAnnotation + " requires native typed region and borrow lowering at byte ";
+  // The production native compiler prints exactly one owned diagnostic. A
+  // substring match could accept forged extra lines, a different annotation,
+  // or an artifact disguised as stderr. Demand the entire diagnostic including
+  // an unsigned byte offset, with at most the normal trailing newline.
+  if (!stderr.startsWith(prefix) ||
+      !/^[0-9]+\n?$/.test(stderr.slice(prefix.length)))
+    throw Error("injected state was not rejected by the matching native compiler-owned capability gate");
+  return true;
+}
 export function assertSingletonFrontendRejection(frontend) {
   assertNativeFrontendRejection(frontend);
   const stderr = String(frontend.stderr || "");
@@ -112,6 +129,51 @@ export async function verifyRealCompiler({
   try {
     const pinnedCompiler = join(work, "pinned-oreslang-llvmc");
     await writeFile(pinnedCompiler, compilerBytes, {flag:"wx",mode:0o500});
+    // WASM intentionally delegates guest Oreslang source semantics to LLVM.
+    // All injected-state source must be refused by the real, SHA-pinned LLVM
+    // frontend until typed region ownership/borrow lowering exists.
+    const injectionSources = [
+      ["backed", "StateBacked", "@StateBacked(MutableStateContainer(scope = #instance))\ndefine class Foo as\nstate {}\nend\n"],
+      ["injected", "Inject", "@Inject(MutableStateContainer())\ndefine class Foo as\nstate {}\nend\n"],
+      ["provider", "Inject", "@Inject(SessionState)\ndefine class Manager as\nend\n"],
+      ["bare", "Inject", "@Inject\ndefine class Foo as\nend\n"],
+      ["generic", "Inject", "@Inject<MutableStateContainer()>\ndefine class Foo as\nend\n"],
+      ["container", "StateContainer", "@StateContainer()\ndefine class Foo as\nend\n"],
+      ["callable", "Inject", "@Inject(SessionState)\npub fnc main(): int { return 42; }\n"]
+    ];
+    let firstInjectionSource;
+    for (const [name, annotation, body] of injectionSources) {
+      const source = join(work, "deny-state-injection-" + name + ".ores");
+      await writeFile(source, body, {flag:"wx"});
+      if (!firstInjectionSource) firstInjectionSource = source;
+      const denied = spawnSync(pinnedCompiler, ["--target=wasm32", source], {
+        encoding:"utf8", timeout:30000, maxBuffer:4*1024*1024
+      });
+      assertStateInjectionFrontendRejection(denied, annotation);
+      if (sha256((await readBoundedRegularFile(pinnedCompiler, 256 * 1024 * 1024,
+          "pinned compiler grew past byte budget")).bytes) !== compilerSha256)
+        throw Error("pinned compiler mutated during state-injection rejection test");
+    }
+    const rejectedOutput = join(work, "denied-state-injection.wasm");
+    let bridgeRejected = false;
+    try {
+      await compileOresToWasm({
+        compiler:pinnedCompiler, compilerSha256, source:firstInjectionSource,
+        output:rejectedOutput, environment:"browser", publication:"atomic"
+      });
+    } catch (error) {
+      if (!/command failed/i.test(String(error))) throw error;
+      bridgeRejected = true;
+    }
+    if (!bridgeRejected)
+      throw Error("unlowered injected state reached Wasm bridge publication");
+    try {
+      await stat(rejectedOutput + ".current.json");
+      throw Error("injected state published a Wasm release pointer");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+
     const output = join(work, "real.wasm");
     const published = await compileOresToWasm({
       compiler:pinnedCompiler, compilerSha256, source:realSource, output,
@@ -131,6 +193,30 @@ export async function verifyRealCompiler({
     });
     if (executed.value !== 42n || executed.admission.hostCapabilities !== 0)
       throw Error("native Oreslang Wasm guest returned incorrect result/capabilities");
+    // A valid comment containing an annotation-looking capability must not
+    // affect executable lexing. Prove this with real LLVM->Wasm compilation and
+    // isolated guest execution, not merely a JavaScript rejection helper.
+    const commentSource = fileURLToPath(new URL(
+      "../examples/comment-only-state-injection.ores", import.meta.url));
+    const commentOutput = join(work, "comment-only-state-injection.wasm");
+    const expectedCommentSha = sha256(await readFile(commentSource));
+    const commentPublished = await compileOresToWasm({
+      compiler:pinnedCompiler,compilerSha256,source:commentSource,
+      output:commentOutput,environment:"browser",publication:"atomic"
+    });
+    const commentRelease = await readAtomicRelease(commentOutput);
+    if (commentPublished.sourceSha256 !== expectedCommentSha ||
+        commentPublished.compilerSha256 !== compilerSha256 ||
+        commentPublished.wasmSha256 !== sha256(commentRelease.wasm) ||
+        commentRelease.manifest?.wasmSha256 !== commentPublished.wasmSha256)
+      throw Error("comment-only state annotation altered Wasm source/artifact provenance");
+    const commentObserved = await runIsolatedCoreGuest(commentRelease.wasm,{
+      expectedSha256:commentPublished.wasmSha256,timeoutMs:5000
+    });
+    if (commentObserved.value !== 42n ||
+        commentObserved.admission.imports !== 0 ||
+        commentObserved.admission.hostCapabilities !== 0)
+      throw Error("comment-only injection positive guest failed isolated Wasm execution");
     // A second distinct Oreslang program proves same-module calls and
     // prevents a constant-result smoke test from masquerading as parity.
     const forwardOutput = join(work, "forward.wasm");
@@ -147,6 +233,102 @@ export async function verifyRealCompiler({
     });
     if (forwardExecuted.value !== 47n || forwardExecuted.admission.hostCapabilities !== 0)
       throw Error("forward-call Oreslang guest produced incorrect result/capabilities");
+
+    // Historical reviewed candidate: LLVM #1015 head 18f12eab339005cc9f8863782f9fa95e8426573d.
+    // Current verifier independently requires the exact source SHA and binary hash;
+    // do not globally freeze later compiler qualification to this retired head.
+    // Explicit Oreslang source exports are source-interface metadata, not
+    // Wasm host exports. Compile byte-distinct programs with identical guest
+    // behavior and require an unchanged Wasm export surface. In particular,
+    // the source alias "public_helper" must never appear in the Wasm export
+    // section merely because Oreslang source exported it.
+    const exportBoundaryCases = [
+      {
+        name:"baseline",
+        source:fileURLToPath(new URL(
+          "../examples/explicit-export-boundary-baseline.ores", import.meta.url))
+      },
+      {
+        name:"explicit-alias",
+        source:fileURLToPath(new URL(
+          "../examples/explicit-export-boundary-alias.ores", import.meta.url))
+      },
+      {
+        name:"file-alias",
+        source:fileURLToPath(new URL(
+          "../examples/explicit-export-boundary-file.ores", import.meta.url))
+      },
+      {
+        name:"package-alias",
+        source:fileURLToPath(new URL(
+          "../examples/explicit-export-boundary-package.ores", import.meta.url))
+      },
+      {
+        name:"multiple-aliases",
+        source:fileURLToPath(new URL(
+          "../examples/explicit-export-boundary-multiple.ores", import.meta.url))
+      }
+    ];
+    const exportBoundary = [];
+    for (const testCase of exportBoundaryCases) {
+      const out = join(work, "explicit-export-boundary-" + testCase.name + ".wasm");
+      const sourceBytes = await readFile(testCase.source);
+      const built = await compileOresToWasm({
+        compiler:pinnedCompiler, compilerSha256, source:testCase.source, output:out,
+        environment:"browser", publication:"atomic"
+      });
+      const verified = await readAtomicRelease(out);
+      if (built.sourceSha256 !== sha256(sourceBytes) ||
+          built.compilerSha256 !== compilerSha256 ||
+          built.wasmSha256 !== sha256(verified.wasm) ||
+          verified.manifest?.wasmSha256 !== built.wasmSha256)
+        throw Error("explicit-export boundary artifact provenance mismatch");
+
+      let module;
+      try {
+        module = new WebAssembly.Module(verified.wasm);
+      } catch {
+        throw Error("explicit-export boundary artifact is not a valid Wasm module");
+      }
+      const exports = WebAssembly.Module.exports(module)
+        .map(entry => Object.freeze({name:entry.name,kind:entry.kind}))
+        .sort((a,b)=>a.name.localeCompare(b.name)||a.kind.localeCompare(b.kind));
+      const imports = WebAssembly.Module.imports(module)
+        .map(entry => Object.freeze({module:entry.module,name:entry.name,kind:entry.kind}))
+        .sort((a,b)=>a.module.localeCompare(b.module)
+          ||a.name.localeCompare(b.name)||a.kind.localeCompare(b.kind));
+      const sourceAliases = new Set([
+        "public_helper", "file_helper", "package_helper", "second_helper"
+      ]);
+      if (exports.some(entry => sourceAliases.has(entry.name)) ||
+          imports.some(entry => sourceAliases.has(entry.name)))
+        throw Error("Oreslang source export alias leaked into Wasm host import/export");
+      if (imports.length !== 0 || verified.manifest.imports.length !== 0)
+        throw Error("source export metadata must not create Wasm host imports");
+
+      const observed = await runIsolatedCoreGuest(verified.wasm, {
+        expectedSha256:built.wasmSha256, timeoutMs:5000
+      });
+      if (observed.value !== 42n || observed.admission.hostCapabilities !== 0)
+        throw Error("explicit-export boundary guest returned incorrect result/capabilities");
+      exportBoundary.push(Object.freeze({
+        name:testCase.name,
+        sourceSha256:built.sourceSha256,
+        wasmSha256:built.wasmSha256,
+        exports:Object.freeze(exports),
+        imports:Object.freeze(imports)
+      }));
+    }
+    const baselineBoundary = JSON.stringify({
+      exports:exportBoundary[0].exports,
+      imports:exportBoundary[0].imports
+    });
+    for (const boundary of exportBoundary.slice(1)) {
+      if (JSON.stringify({exports:boundary.exports,imports:boundary.imports})
+            !== baselineBoundary)
+        throw Error("explicit Oreslang source export changed Wasm host ABI for "
+          + boundary.name);
+    }
 
     // Dispatch-v1 canonical source bytes: actual LLVM frontend -> wasm32 ->
     // zero-import isolated guest. Wasm engine compilation is still runtime JIT.
@@ -897,12 +1079,15 @@ export async function verifyRealCompiler({
       compilerSha256, wasmSha256:published.wasmSha256,
       sourceSha256:published.sourceSha256, result:executed.value.toString(),
       forwardCallResult:forwardExecuted.value.toString(),
+      explicitSourceExportNativeExposure:"UNCHANGED",
+      explicitSourceExportBoundary:Object.freeze(exportBoundary),
       scalarFixtures:Object.freeze(scalarResults),
       strictNamedIntegerBitXor:Object.freeze(signed64NamedResults),
       portableScalarFixtures:Object.freeze(portableScalarFixtures),
       sharedScalarSuiteSha256, sharedScalarFixtures:Object.freeze(sharedScalarResults),
       obsoleteMethodIntroducerRejected:true,
       negativeSourceRejected:true,
+      commentOnlyStateInjectionExecuted:true,
       unsupportedPipelineRejected:true,
       generatorV1Rejected:true,
       tupleV2Rejected:true,
