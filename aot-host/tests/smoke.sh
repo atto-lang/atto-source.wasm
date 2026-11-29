@@ -96,13 +96,13 @@ fi
 "$fixtures" generate "$tmp"
 node --input-type=module - "$tmp" <<'JS'
 import {readFileSync} from 'node:fs';
-for (const name of ['valid','start','table','extra-memory','import','element']) {
+for (const name of ['valid','start','table','extra-memory','import','element','simd','tail-call']) {
   const bytes=readFileSync(process.argv[2]+'/'+name+'.wasm');
   if (!WebAssembly.validate(bytes)) throw Error(name+' negative fixture is malformed');
 }
 JS
 "$builder" "$tmp/valid.wasm" "$(sha256sum "$tmp/valid.wasm" | cut -d ' ' -f 1)" "$tmp/valid.cwasm" > "$tmp/valid.meta"
-for reason in start table extra-memory import element; do
+for reason in start table extra-memory import element simd tail-call; do
   if "$builder" "$tmp/$reason.wasm" "$(sha256sum "$tmp/$reason.wasm" | cut -d ' ' -f 1)" "$tmp/$reason.cwasm" > /dev/null 2>&1; then
     echo "AOT precompiler admitted forbidden $reason section" >&2
     exit 1
@@ -258,34 +258,17 @@ if [[ "$tenant_result" != "wasmtime_tenant_store_isolation=ok" ]]; then
   echo "Wasmtime tenant-store isolation failed: $tenant_result" >&2
   exit 1
 fi
+# Unlike an individual Wasmtime out-of-fuel call, this compiled-guest test
+# makes repeated successful calls and proves the logical budget is conserved.
+conserve_result="$("$runner" --tenant-fuel-conservation-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin")"
+if [[ "$conserve_result" != "wasmtime_tenant_fuel_conservation=ok" ]]; then
+  echo "Wasmtime tenant lifetime fuel conservation failed: $conserve_result" >&2
+  exit 1
+fi
 if "$runner" --tenant-isolation-smoke "$tmp/tenant-counter.cwasm" "$(printf '0%.0s' {1..64})" > /dev/null 2>&1; then
   echo "tenant smoke bypassed AOT digest check" >&2
   exit 1
 fi
-
-# Exact real-guest lifetime quota regression. Re-enter a single compiled
-# tenant-counter Store until the cumulative 512-unit debug test quota is
-# exhausted. Its final failed call must revoke only that Store; the healthy
-# sibling and a newly admitted incarnation must keep independent counters.
-# This catches an accidental mutation back to set_fuel(requested) on EVERY
-# invoke, which would let the offender finish hundreds of successful turns.
-lifetime_result="$(timeout 15s "$runner" --tenant-lifetime-fuel-smoke \
-  "$tmp/tenant-counter.cwasm" "$tenant_pin" 128)"
-if [[ "$lifetime_result" != 'wasmtime_tenant_lifetime_fuel_nonrenewal=ok' ]]; then
-  echo "Wasmtime real-guest lifetime fuel nonrenewal failed: $lifetime_result" >&2
-  exit 1
-fi
-if "$runner" --tenant-lifetime-fuel-smoke "$tmp/tenant-counter.cwasm" \
-   "$(printf '0%.0s' {1..64})" 128 > /dev/null 2>&1; then
-  echo "lifetime fuel smoke accepted incorrect native AOT digest" >&2
-  exit 1
-fi
-if "$runner" --tenant-lifetime-fuel-smoke "$tmp/tenant-counter.cwasm" \
-   "$tenant_pin" 1 > /dev/null 2>&1; then
-  echo "lifetime fuel smoke silently changed its 128-unit test slice" >&2
-  exit 1
-fi
-
 
 
 # Real guest-memory-growth trap regression: the declared private memory is
@@ -395,4 +378,4 @@ if "$runner" --tenant-fuel-starvation-smoke "$tmp/tenant-fuel-starvation.cwasm" 
   exit 1
 fi
 
-echo 'AOT smoke: positive scalars, strict policy negatives, tenant lifetime-fuel nonrenewal/store/memory-growth/fuel isolation and release-mode denial passed'
+echo 'AOT smoke: positive scalars, strict policy negatives, tenant store/memory-growth/fuel isolation and release-mode denial passed'

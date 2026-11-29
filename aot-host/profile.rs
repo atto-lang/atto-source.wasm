@@ -29,6 +29,7 @@ pub fn check_abi(m:&Module)->Result<(),Box<dyn std::error::Error>> {
  Ok(())
 }
 
+
 #[cfg(test)]
 mod fuel_admission_tests {
  use super::engine;

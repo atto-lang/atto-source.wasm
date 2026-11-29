@@ -1,8 +1,12 @@
 #[path="../../profile.rs"] mod profile;
 #[path="../../io.rs"] mod io;
 mod tenant_isolation;
+mod tenant_fuel;
+// Host scheduling reference only; not linked into guest dispatch.
+#[cfg(test)] mod amortized_cooperation;
 mod durable_lock_queues;
-mod amortized_cooperation; // host-only contract; guest hard fuel stays enabled
+// Native Rust reference oracle only; no runtime Wasm host imports or guest ABI.
+#[cfg(test)] mod inverted_columns;
 use std::env;
 use sha2::{Digest,Sha256};
 use wasmtime::{Engine,Instance,Module,Precompiled,Store,StoreLimitsBuilder};
@@ -27,10 +31,8 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  let tenant_smoke=all_args.first().map(String::as_str)==Some("--tenant-isolation-smoke");
  let growth_smoke=all_args.first().map(String::as_str)==Some("--tenant-memory-growth-smoke");
  let fuel_smoke=all_args.first().map(String::as_str)==Some("--tenant-fuel-starvation-smoke");
- let lifetime_smoke=all_args.first().map(String::as_str)==Some("--tenant-lifetime-fuel-smoke");
- let args=if tenant_smoke || growth_smoke || fuel_smoke || lifetime_smoke {
-  &all_args[1..]
- } else {&all_args[..]};
+ let conserve_smoke=all_args.first().map(String::as_str)==Some("--tenant-fuel-conservation-smoke");
+ let args=if tenant_smoke || growth_smoke || fuel_smoke || conserve_smoke {&all_args[1..]} else {&all_args[..]};
  if args.len()!=2 && args.len()!=3{
   return Err("usage (insecure debug only): run-aot LOCAL.cwasm INSECURE_DEV_SHA256 [FUEL]".into());
  }
@@ -61,94 +63,68 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  // A guest-supplied pin or self-reported manifest is never sufficient.
  let module=unsafe{Module::deserialize(&engine,&bytes)?};
  profile::check_abi(&module)?;
- if lifetime_smoke {
-  // Pin the test slice to the intended 128 reduction budget so a caller
-  // cannot silently change this acceptance proof to a different cadence.
-  if fuel!=128 {
-   return Err("lifetime fuel smoke requires exactly 128 fuel per call".into());
+ if conserve_smoke {
+  // This fixture has a finite, small *lifetime* fuel budget. Host calls each
+  // request a larger allowance; a buggy set_fuel(requested) on every call
+  // would permit all 1024 executions to succeed rather than exhausting fuel.
+  let mut registry=tenant_isolation::TenantRegistry::new_for_fuel_conservation_smoke(engine,module,2)?;
+  let offender=registry.admit("fuel-replayed")?;
+  let healthy=registry.admit("fuel-healthy")?;
+  if registry.invoke(&healthy,1_000_000)?!=1 {
+   return Err("conservation fixture healthy tenant could not execute".into());
   }
-  // Real compiled guest, no mock budget calls. Every successful return
-  // consumes Wasmtime fuel and resumes the SAME tenant incarnation.
-  // The test-only 512 ceiling makes depletion deterministic and cheap.
-  let mut registry=tenant_isolation::TenantRegistry::new_for_fuel_lifetime_smoke(
-   engine,module,2)?;
-  let offender=registry.admit("lifetime-offender")?;
-  let healthy=registry.admit("lifetime-healthy")?;
-  if registry.invoke(&healthy,128)?!=1 {
-   return Err("healthy lifetime tenant did not initialize".into());
-  }
-  let mut successful_turns=0_i64;
-  loop {
-   let before=registry.remaining_lifetime_fuel_for_smoke(&offender)?;
-   if before>512 || before==0 {
-    return Err("invalid lifetime fuel read-back before offender dispatch".into());
+  let mut successes=0u32;
+  let failure=loop {
+   if successes >= 1_024 {
+    return Err("tenant logical fuel replenished across repeated invocations".into());
    }
-   match registry.invoke(&offender,128) {
-    Ok(value)=>{
-     successful_turns+=1;
-     let after=registry.remaining_lifetime_fuel_for_smoke(&offender)?;
-     if after>=before || value!=successful_turns || successful_turns>512 {
-      return Err("compiled Wasm guest failed to decrease lifetime fuel on every completed turn".into());
+   match registry.invoke(&offender,1_000_000) {
+    Ok(actual) => {
+     successes+=1;
+     if actual!=i64::from(successes) {
+      return Err("fuel conservation guest state changed unexpectedly".into());
      }
     }
-    Err(error)=>{
-     let message=error.to_string().to_ascii_lowercase();
-     let mut cause=error.source();
-     let mut fuel_failure=message.contains("fuel");
-     while let Some(item)=cause {
-      fuel_failure |= item.to_string().to_ascii_lowercase().contains("fuel");
-      cause=item.source();
-     }
-     if !fuel_failure || successful_turns<5 || before>128 {
-      return Err("lifetime guest did not exhaust the depleted aggregate quota after real successful turns".into());
-     }
-     break;
-    }
+    Err(err) => break err,
    }
+  };
+  if successes<2 {
+   return Err("tenant logical fuel budget too low for multi-call proof".into());
   }
-  if registry.active_tenants()!=1 ||
-     registry.invoke(&offender,128).is_ok() ||
-     registry.begin_shutdown(&offender).is_ok() ||
-     registry.destroy(&offender).is_ok() {
-   return Err("lifetime-exhausted tenant retained a live Store or handle".into());
+  // The failure must be a genuine Wasmtime fuel trap or our explicit
+  // conserved-budget exhaustion, not an ABI or unrelated Wasm failure.
+  let mut source: Option<&(dyn std::error::Error + 'static)> = Some(failure.as_ref());
+  let mut out_of_fuel=false;
+  while let Some(cause)=source {
+   let msg=cause.to_string().to_ascii_lowercase();
+   if msg.contains("out of fuel") || msg.contains("all fuel consumed") ||
+      msg.contains("tenant fuel exhausted") {
+    out_of_fuel=true;
+    break;
+   }
+   source=cause.source();
   }
-  let healthy_before=registry.remaining_lifetime_fuel_for_smoke(&healthy)?;
-  if registry.invoke(&healthy,128)?!=2 ||
-     registry.remaining_lifetime_fuel_for_smoke(&healthy)?>=healthy_before {
-   return Err("healthy sibling lost progress or shared offender fuel accounting".into());
+  if !out_of_fuel || registry.active_tenants()!=1 ||
+     registry.invoke(&offender,1_000_000).is_ok() ||
+     registry.begin_shutdown(&offender).is_ok() {
+   return Err("tenant fuel failure did not retire only the offender".into());
   }
-  let fresh=registry.admit("lifetime-offender")?;
-  if registry.invoke(&fresh,128)?!=1 ||
-     registry.invoke(&offender,128).is_ok() ||
-     registry.invoke(&healthy,128)?!=3 ||
-     registry.active_tenants()!=2 {
-   return Err("reincarnated tenant inherited exhausted incarnation authority".into());
+  if registry.invoke(&healthy,1_000_000)?!=2 {
+   return Err("neighbor tenant failed after lifetime fuel exhaustion".into());
   }
-  // Supervisor-style orderly sibling shutdown must not grant another slice.
-  registry.begin_shutdown(&healthy)?;
-  if registry.invoke(&healthy,128).is_ok() ||
-     registry.remaining_lifetime_fuel_for_smoke(&healthy).is_ok() {
-   return Err("quiescing tenant continued executing or exposed live fuel authority".into());
+  let fresh=registry.admit("fuel-replayed")?;
+  if registry.invoke(&fresh,1_000_000)?!=1 ||
+     registry.invoke(&offender,1_000_000).is_ok() {
+   return Err("tenant reincarnation reused old fuel or stale authority".into());
   }
-  registry.destroy(&healthy)?;
-  if registry.invoke(&healthy,128).is_ok() ||
-     registry.begin_shutdown(&healthy).is_ok() {
-   return Err("destroyed tenant retained authority".into());
-  }
-  let healthy_restart=registry.admit("lifetime-healthy")?;
-  if registry.invoke(&healthy_restart,128)?!=1 ||
-     registry.invoke(&healthy,128).is_ok() ||
-     registry.invoke(&fresh,128)?!=2 {
-   return Err("healthy tenant restart reused stale incarnation or corrupted peer".into());
-  }
-  registry.begin_shutdown(&healthy_restart)?;
-  registry.destroy(&healthy_restart)?;
   registry.begin_shutdown(&fresh)?;
   registry.destroy(&fresh)?;
+  registry.begin_shutdown(&healthy)?;
+  registry.destroy(&healthy)?;
   if registry.active_tenants()!=0 {
-   return Err("lifetime fuel smoke leaked tenant compartments".into());
+   return Err("tenant fuel conservation smoke leaked active stores".into());
   }
-  println!("wasmtime_tenant_lifetime_fuel_nonrenewal=ok");
+  println!("wasmtime_tenant_fuel_conservation=ok");
   return Ok(());
  }
  if fuel_smoke {

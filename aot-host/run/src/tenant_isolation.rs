@@ -8,6 +8,10 @@
 //! host kernel, Wasmtime native code, process RSS, or a compromised embedding.
 //! A caller-controlled SHA-256 is NOT artifact authorization. Production AOT
 //! execution stays disabled until authenticated deployment and OS supervision.
+// NOTE: a fresh Store/tenant gets an initial finite fuel budget. Repeated
+// invoke calls conserve that logical budget: yielding, polling and retrying
+// cannot restore charged fuel. This does not turn Wasmtime instruction-level
+// metering into a 128/512-iteration sampling scheme.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -17,7 +21,7 @@ use wasmtime::{Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder}
 
 type Failure = Box<dyn Error>;
 const MAX_TENANTS: usize = 32;
-const MAX_FUEL: u64 = 100_000_000;
+use crate::tenant_fuel::{MAX_FUEL, admitted_call_fuel, debit_used_fuel};
 const GUEST_MEMORY_BYTES: usize = 2 * 65536;
 
 // Private Arc identity cannot be reconstructed from an untrusted tenant ID
@@ -29,41 +33,14 @@ pub struct TenantHandle {
     identity: Arc<()>,
 }
 
+/// Canonical AttoLang opaque per-tenant-generation handle.
+/// Existing TenantHandle remains valid; this alias is NOT a new sandbox.
+pub type TenantVMHandle = TenantHandle;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Running,
     Quiescing,
-}
-
-// A Store's set_fuel() resets its slice on every invocation. Keep a second
-// host-owned lifetime ledger so a cooperative actor cannot replenish its
-// immutable per-incarnation execution quota by yielding/reentering.
-#[derive(Debug)]
-struct LifetimeFuelBudget {
-    remaining: u64,
-}
-impl LifetimeFuelBudget {
-    fn from_instantiated_store(remaining: u64) -> Self {
-        Self { remaining }
-    }
-    fn grant(&self, requested: u64) -> Result<u64, Failure> {
-        if !(1..=MAX_FUEL).contains(&requested) {
-            return Err("tenant fuel outside admission bounds".into());
-        }
-        let authorized = requested.min(self.remaining);
-        if authorized == 0 {
-            return Err("tenant lifetime execution fuel exhausted".into());
-        }
-        Ok(authorized)
-    }
-    fn charge(&mut self, authorized: u64, unspent: u64) -> Result<(), Failure> {
-        if authorized == 0 || unspent > authorized {
-            return Err("invalid Wasmtime fuel accounting".into());
-        }
-        self.remaining = self.remaining.checked_sub(authorized - unspent)
-            .ok_or("tenant lifetime fuel ledger underflow")?;
-        Ok(())
-    }
 }
 
 struct Tenant {
@@ -72,7 +49,8 @@ struct Tenant {
     phase: Phase,
     store: Store<StoreLimits>,
     instance: Instance,
-    lifetime_fuel: LifetimeFuelBudget,
+    // Conserved across all calls; scheduler handoffs must never mint new fuel.
+    remaining_fuel: u64,
     // Not guest-reachable. Scheduler-issued actor capability required before use.
     durable: DurableLockQueues,
 }
@@ -84,9 +62,7 @@ pub struct TenantRegistry {
     next_generation: u64,
     max_tenants: usize,
     memory_limit_bytes: usize,
-    // Trusted host admission ceiling. Production uses MAX_FUEL. The
-    // insecure debug smoke may lower it to exercise exhaustion quickly.
-    lifetime_fuel_limit: u64,
+    initial_fuel: u64,
 }
 
 fn valid_tenant_id(id: &str) -> bool {
@@ -100,37 +76,36 @@ fn valid_tenant_id(id: &str) -> bool {
 
 impl TenantRegistry {
     pub fn new(engine: Engine, module: Module, max_tenants: usize) -> Result<Self, Failure> {
-        Self::with_limits(engine, module, max_tenants, GUEST_MEMORY_BYTES, MAX_FUEL)
+        Self::with_memory_limit(engine, module, max_tenants, GUEST_MEMORY_BYTES)
+    }
+
+    // Debug-only guest execution: a small lifetime budget makes repeated
+    // successful calls measurably exhaust the same finite Store quota.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub fn new_for_fuel_conservation_smoke(engine: Engine, module: Module, max_tenants: usize) -> Result<Self, Failure> {
+        Self::with_resource_limits(engine, module, max_tenants, GUEST_MEMORY_BYTES, 1_024)
     }
 
     // Debug-only regression: guest may grow to two pages but its Store is
     // restricted to one. Do not expose a custom Store cap in production.
     #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
     pub fn new_for_growth_smoke(engine: Engine, module: Module, max_tenants: usize) -> Result<Self, Failure> {
-        Self::with_limits(engine, module, max_tenants, GUEST_MEMORY_BYTES / 2, MAX_FUEL)
+        Self::with_memory_limit(engine, module, max_tenants, GUEST_MEMORY_BYTES / 2)
     }
 
-    // Small lifetime fuel is deliberately accessible ONLY to the insecure
-    // test binary. It still drives actual Wasmtime compiled guest code.
-    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
-    pub fn new_for_fuel_lifetime_smoke(
-        engine: Engine, module: Module, max_tenants: usize
-    ) -> Result<Self, Failure> {
-        Self::with_limits(engine, module, max_tenants, GUEST_MEMORY_BYTES, 512)
+    fn with_memory_limit(engine: Engine, module: Module, max_tenants: usize, memory_limit_bytes: usize) -> Result<Self, Failure> {
+        Self::with_resource_limits(engine, module, max_tenants, memory_limit_bytes, MAX_FUEL)
     }
 
-    fn with_limits(
-        engine: Engine, module: Module, max_tenants: usize,
-        memory_limit_bytes: usize, lifetime_fuel_limit: u64
-    ) -> Result<Self, Failure> {
+    fn with_resource_limits(engine: Engine, module: Module, max_tenants: usize, memory_limit_bytes: usize, initial_fuel: u64) -> Result<Self, Failure> {
+        if initial_fuel == 0 || initial_fuel > MAX_FUEL {
+            return Err("invalid initial tenant fuel".into());
+        }
         if !(1..=MAX_TENANTS).contains(&max_tenants) {
             return Err("invalid tenant admission capacity".into());
         }
         if memory_limit_bytes != GUEST_MEMORY_BYTES && memory_limit_bytes != GUEST_MEMORY_BYTES / 2 {
             return Err("invalid tenant memory limit".into());
-        }
-        if !(1..=MAX_FUEL).contains(&lifetime_fuel_limit) {
-            return Err("invalid tenant lifetime fuel limit".into());
         }
         // In addition to trusted precompile-time byte admission, refuse host
         // imports, shared exported memory and unexpected exported capabilities.
@@ -142,8 +117,14 @@ impl TenantRegistry {
             next_generation: 1,
             max_tenants,
             memory_limit_bytes,
-            lifetime_fuel_limit,
+            initial_fuel,
         })
+    }
+
+    /// Canonical admission spelling for the existing bounded Wasmtime
+    /// Store/Instance prototype. This is NOT a compiled actor VM proof.
+    pub fn admit_tenant_vm(&mut self, id: &str) -> Result<TenantVMHandle, Failure> {
+        self.admit(id)
     }
 
     pub fn admit(&mut self, id: &str) -> Result<TenantHandle, Failure> {
@@ -173,12 +154,13 @@ impl TenantRegistry {
             .build();
         let mut store = Store::new(&self.engine, limits);
         store.limiter(|limits| limits);
-        // Instantiation consumes from the SAME lifetime quota. Per-invoke
-        // slice replacement below may not replenish this aggregate.
-        store.set_fuel(self.lifetime_fuel_limit)?;
+        // Fuel applies during instantiation as well. The admitted scalar
+        // profile forbids start sections. Each call gets no more than the
+        // tenant's unspent lifetime balance; it never resets tenant fuel.
+        store.set_fuel(self.initial_fuel)?;
         let instance = Instance::new(&mut store, &self.module, &[])?;
-        let lifetime_fuel =
-            LifetimeFuelBudget::from_instantiated_store(store.get_fuel()?);
+        // Preserve any instantiation charge instead of assigning fresh fuel.
+        let remaining_fuel = store.get_fuel()?;
         let identity = Arc::new(());
         let handle = TenantHandle {
             id: id.to_string(),
@@ -192,7 +174,7 @@ impl TenantRegistry {
             phase: Phase::Running,
             store,
             instance,
-            lifetime_fuel,
+            remaining_fuel,
             durable,
         });
         self.next_generation = next;
@@ -211,6 +193,8 @@ impl TenantRegistry {
     }
 
     pub fn invoke(&mut self, handle: &TenantHandle, fuel: u64) -> Result<i64, Failure> {
+        // Validate before looking up a tenant; invalid host requests never
+        // consume another tenant's quota.
         if !(1..=MAX_FUEL).contains(&fuel) {
             return Err("tenant fuel outside admission bounds".into());
         }
@@ -219,16 +203,18 @@ impl TenantRegistry {
             return Err("tenant is quiescing".into());
         }
         // All errors after the host has authorized an execution attempt
-        // must pass through one cleanup path, including exhausted lifetime
-        // fuel, inconsistent Store accounting and Wasmtime traps.
+        // must pass through one cleanup path. In particular, do NOT use
+        // '?' directly on set_fuel or get_typed_func outside the closure:
+        // doing so skips the Store retirement below.
         let outcome = (|| -> Result<i64, Failure> {
-            let authorized = tenant.lifetime_fuel.grant(fuel)?;
-            tenant.store.set_fuel(authorized)?;
+            let granted = admitted_call_fuel(tenant.remaining_fuel, fuel)?;
+            tenant.store.set_fuel(granted)?;
             let main = tenant.instance
                 .get_typed_func::<(), i64>(&mut tenant.store, "main")?;
-            let answer = main.call(&mut tenant.store, ())?;
-            tenant.lifetime_fuel.charge(authorized, tenant.store.get_fuel()?)?;
-            Ok(answer)
+            let output = main.call(&mut tenant.store, ())?;
+            let unused = tenant.store.get_fuel()?;
+            debit_used_fuel(&mut tenant.remaining_fuel, granted, unused)?;
+            Ok(output)
         })();
 
         // Always retire a compartment after a failed invocation, whether
@@ -239,19 +225,6 @@ impl TenantRegistry {
             self.tenants.remove(&handle.id);
         }
         outcome
-    }
-
-    // Debug smoke-only observation of the trusted host's lifetime ledger.
-    // This is never exposed through the guest ABI or a production host API.
-    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
-    pub fn remaining_lifetime_fuel_for_smoke(
-        &mut self, handle: &TenantHandle
-    ) -> Result<u64, Failure> {
-        let tenant = self.checked_mut(handle)?;
-        if tenant.phase != Phase::Running {
-            return Err("lifetime fuel probe on quiescing tenant".into());
-        }
-        Ok(tenant.lifetime_fuel.remaining)
     }
 
     pub fn begin_shutdown(&mut self, handle: &TenantHandle) -> Result<(), Failure> {
@@ -287,6 +260,13 @@ impl TenantRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tenant_vm_alias_preserves_host_admission_signature() {
+        let _admit: fn(&mut TenantRegistry, &str) -> Result<TenantVMHandle, Failure> =
+            TenantRegistry::admit_tenant_vm;
+        // Type/signature check only; this is not untrusted guest execution.
+    }
 
     #[test]
     fn tenant_ids_are_ascii_bounded_and_never_paths() {
@@ -338,41 +318,39 @@ mod tests {
     }
 
     #[test]
-    fn hard_fuel_is_never_replenished_by_successful_dispatches() {
-        let mut lifetime = LifetimeFuelBudget::from_instantiated_store(512);
-        for _ in 0..4 {
-            let grant = lifetime.grant(128).unwrap();
-            assert_eq!(grant, 128);
-            lifetime.charge(grant, 0).unwrap();
+    fn scheduler_calls_cannot_refill_logical_fuel() {
+        let mut remaining = 1_000;
+        for _ in 0..10 {
+            let granted = admitted_call_fuel(remaining, 128).unwrap();
+            debit_used_fuel(&mut remaining, granted, granted - 100).unwrap();
         }
-        assert_eq!(lifetime.remaining, 0);
-        assert!(lifetime.grant(128).is_err(),
-            "new invoke must not renew exhausted incarnation fuel");
-
-        let mut partial = LifetimeFuelBudget::from_instantiated_store(512);
-        let first = partial.grant(128).unwrap();
-        partial.charge(first, 127).unwrap();
-        assert_eq!(partial.remaining, 511);
-        let last = partial.grant(512).unwrap();
-        assert_eq!(last, 511, "slice must be capped by total remaining");
-        partial.charge(last, 0).unwrap();
-        assert!(partial.grant(1).is_err());
-
-        let sibling = LifetimeFuelBudget::from_instantiated_store(512);
-        assert_eq!(sibling.grant(512).unwrap(), 512,
-            "one tenant's quota must never drain a sibling incarnation");
+        assert_eq!(remaining, 0);
+        assert!(admitted_call_fuel(remaining, 128).is_err());
+        assert!(admitted_call_fuel(128, 0).is_err());
+        assert!(admitted_call_fuel(128, MAX_FUEL + 1).is_err());
+        let mut other_tenant = 256;
+        let granted = admitted_call_fuel(other_tenant, 128).unwrap();
+        debit_used_fuel(&mut other_tenant, granted, 64).unwrap();
+        assert_eq!(other_tenant, 192);
+        assert_eq!(admitted_call_fuel(other_tenant, 512).unwrap(), 192);
+        assert!(debit_used_fuel(&mut other_tenant, 64, 65).is_err());
+        assert_eq!(other_tenant, 192);
     }
 
     #[test]
-    fn fuel_ledger_rejects_untrusted_or_inconsistent_accounting() {
-        let mut ledger = LifetimeFuelBudget::from_instantiated_store(128);
-        assert!(ledger.grant(0).is_err());
-        assert!(ledger.grant(MAX_FUEL + 1).is_err());
-        assert!(ledger.charge(128, 129).is_err());
-        assert!(ledger.charge(0, 0).is_err());
-        assert_eq!(ledger.remaining, 128);
-        ledger.charge(128, 0).unwrap();
-        assert_eq!(ledger.remaining, 0);
+    fn invalid_fuel_debits_are_atomic_and_never_forge_credit() {
+        let mut remaining = 9_u64;
+        for (grant, unused) in [(0, 0), (1, 2), (10, 0), (u64::MAX, 0)] {
+            assert!(debit_used_fuel(&mut remaining, grant, unused).is_err());
+            assert_eq!(remaining, 9, "invalid debit changed the tenant balance");
+        }
+        let granted = admitted_call_fuel(remaining, 100).unwrap();
+        assert_eq!(granted, 9, "request cannot mint more than lifetime balance");
+        debit_used_fuel(&mut remaining, granted, 8).unwrap();
+        assert_eq!(remaining, 8);
+        debit_used_fuel(&mut remaining, 8, 0).unwrap();
+        assert_eq!(remaining, 0);
+        assert!(admitted_call_fuel(remaining, 1).is_err());
     }
 
     #[test]
