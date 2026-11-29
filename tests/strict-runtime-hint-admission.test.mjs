@@ -17,7 +17,7 @@ test("compiled scalar guest refuses all unsupported placement/actor/I/O hints be
   const malformedGuest = new Uint8Array([0]);
   for (const options of unsupported) {
     assert.throws(() => compileAdmittedCoreGuest(malformedGuest, options),
-      /unsupported|shared reactor|WASM guest NIO|WASM runtime refuses/, JSON.stringify(options));
+      /unsupported|shared reactor|WASM guest NIO|WASM runtime refuses|rejects unknown core-guest admission options/, JSON.stringify(options));
   }
 });
 test("isolated scalar guest refuses hints before constructing Worker", async () => {
@@ -44,7 +44,16 @@ test("accessor options and non-plain options fail without invoking getters", asy
 test("allowed scalar options still reach normal byte validation", async () => {
   const options = {schedulerMode:"host", schedulerWorkers:0, schedulerWorkersMax:0};
   assert.throws(() => compileAdmittedCoreGuest(new Uint8Array([0]), options),
-    error => !/unsupported core-wasm guest option/.test(String(error)));
+    error => /maximum module|module|bytes|Wasm|WebAssembly/i.test(String(error)) && !/unsupported|unknown|shared reactor/i.test(String(error)));
   await assert.rejects(runIsolatedCoreGuest(new Uint8Array([0]), options),
-    error => !/unsupported core-wasm guest option/.test(String(error)));
+    error => /maximum module|module|bytes|Wasm|WebAssembly/i.test(String(error)) && !/unsupported|unknown|shared reactor/i.test(String(error)));
+});
+
+test("placement denial does not touch hostile guest bytes or proxy option traps", async()=>{
+ let reads=0;
+ const bytes=new Proxy(new Uint8Array(8),{get(){reads++;throw Error("input touched");}});
+ const options=new Proxy({schedulerWorkers:0},{get(){reads++;throw Error("option touched");},ownKeys(){reads++;throw Error("keys touched");}});
+ assert.throws(()=>compileAdmittedCoreGuest(bytes,options),/proxies are forbidden/);
+ await assert.rejects(runIsolatedCoreGuest(bytes,options),/proxies are forbidden/);
+ assert.equal(reads,0);
 });
