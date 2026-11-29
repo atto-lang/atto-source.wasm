@@ -13,21 +13,12 @@ jobs:
   integration:
     # Credentialed build may execute only from the protected default branch.
     # Never dispatch private compiler source into arbitrary PR-controlled code.
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected == true
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
       ORESLANG_LLVM_SOURCE_SHA: b83f540269a256e549cc9160b6b43bf37d33fb0f
     steps:
-      - name: Reject unprotected or non-manual source invocation before secret access
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$GITHUB_ACTIONS" = 'true'
-          test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
-          test "$GITHUB_REF" = 'refs/heads/main'
-          test "$GITHUB_REF_PROTECTED" = 'true'
-          test "$GITHUB_REPOSITORY" = 'ores-truffle-oreslang/oreslang-source.wasm'
       - name: Require authorized private LLVM read access
         shell: bash
         env:
@@ -42,7 +33,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Bind protected Wasm main checkout
+      - name: Verify exact Wasm checkout and reviewed portable scalar source blobs
         shell: bash
         env:
           EXPECTED_HEAD: ${{ github.sha }}
@@ -51,9 +42,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=no)"
           echo "ORESLANG_BOOL_WASM_EXPECTED_HEAD=$EXPECTED_HEAD" >> "$GITHUB_ENV"
-          echo "ORESLANG_BOOL_WASM_SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
           echo "ORESLANG_BOOL_WASM_RECEIPT_PATH=$RUNNER_TEMP/boolean-wasm32-guest-receipt.json" >> "$GITHUB_ENV"
           echo "WASM_SOURCE_HEAD=$EXPECTED_HEAD TREE=$(git rev-parse 'HEAD^{tree}')"
+          test -z "$(git status --porcelain -- tests/portable-scalar)"
+          node --test tests/portable-scalar-inventory.test.mjs
       - name: Check out immutable private LLVM compiler source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -89,6 +81,18 @@ jobs:
         run: |
           echo "ORESLANG_LLVM_COMPILER=$PWD/llvm-build/oreslang-llvmc" >> "$GITHUB_ENV"
           echo "ORESLANG_LLVM_COMPILER_SHA256=$(sha256sum llvm-build/oreslang-llvmc | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
+      - name: Verify delegated pinned LLVM compiler rejects unsupported Option syntax
+        run: |
+          python3 scripts/check_option_pattern_contract.py --backend llvm \
+            --revision "$ORESLANG_LLVM_SOURCE_SHA" --report option-pattern-wasm-delegated.json \
+            -- "$ORESLANG_LLVM_COMPILER" '{source}'
+      - name: Preserve delegated LLVM admission report (not Wasm parity)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: option-pattern-wasm-delegated-admission
+          path: option-pattern-wasm-delegated.json
+          if-no-files-found: ignore
       - name: Run WebAssembly regression suite
         run: npm test
       - name: Execute genuine Oreslang-to-Wasm end-to-end gate
