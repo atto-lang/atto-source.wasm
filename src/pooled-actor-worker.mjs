@@ -1,6 +1,7 @@
 import {parentPort} from 'node:worker_threads';
 import {inspectWasmBytes} from '../scripts/inspect-core-memory.mjs';
 import {assertScalarActorAbi} from '../scripts/actor-scalar-abi.mjs';
+import {ActorTaskLedger} from './actor-task-lifecycle.mjs';
 import {ActorArena} from './actor-arena.mjs';
 import {withManagedActorTurn} from './pooled-actor-frame-turn.mjs';
 
@@ -40,16 +41,15 @@ parentPort.on('message', request => {
           e.oreslang_wasm_actor_teardown.length !== 0 ||
           !(e.memory instanceof WebAssembly.Memory))
         throw Error('invalid actor function arity or memory');
-      // The host mints monotone actor IDs and independent random incarnation
-      // tokens. Numeric arena incarnation=1 is safe only because this Worker
-      // never reuses actor IDs; the transport checks the exact random token.
-      const actor = {incarnation, exports: e,
+      // The authenticated transport incarnation is independent of the arena's
+      // numeric identity. The host never reuses an actor id in this pool.
+      const actor = {incarnation, exports: e, tasks: new ActorTaskLedger(),
         frames: new ActorArena({actorId: id, incarnation: 1})};
       actors.set(id, actor);
       const opened = withManagedActorTurn(actor.frames,
         () => e.oreslang_wasm_actor_init());
-      parentPort.postMessage({kind: 'ack', id, incarnation, ticket,
-        result: null, frame: {...opened.frame, retired: false}});
+      parentPort.postMessage({kind: 'ack', id, incarnation, ticket, result: null,
+        frame: {...opened.frame, retired: false}});
       return;
     }
     const actor = actors.get(id);
@@ -63,20 +63,30 @@ parentPort.on('message', request => {
       const result = handled.value;
       if (typeof result !== 'bigint' || result < I64_MIN || result > I64_MAX)
         throw Error('actor result must be i64');
-      parentPort.postMessage({kind: 'ack', id, incarnation, ticket,
-        result, frame: {...handled.frame, retired: false}});
+      parentPort.postMessage({kind: 'ack', id, incarnation, ticket, result,
+        frame: {...handled.frame, retired: false}});
       return;
     }
     if (kind === 'stop') {
       // Revoke the binding before guest teardown; failure is terminal for
       // this entire carrier, never a retry on partly retired state.
+      // A future Task continuation bridge must retire every admitted task
+      // before this actor's linear memory can be torn down or recycled.
+      actor.tasks.stop();
+      if (!actor.tasks.isQuiescent())
+        throw Error('actor task physical quiescence not proven');
       actors.delete(id);
       const stopped = withManagedActorTurn(actor.frames,
         () => actor.exports.oreslang_wasm_actor_teardown());
       new Uint8Array(actor.exports.memory.buffer).fill(0);
-      actor.frames.retire(); // No outstanding async, FFI or IO lifetime pins.
-      parentPort.postMessage({kind: 'ack', id, incarnation, ticket,
-        result: null, frame: {...stopped.frame, retired: actor.frames.retired}});
+      if (actor.frames.pendingLifetimePins !== 0)
+        throw Error('managed actor frame physical quiescence not proven');
+      actor.frames.retire();
+      if (!actor.frames.retired || actor.frames.stackExecutionCount !== 0 ||
+          actor.frames.stackBytesInUse !== 0)
+        throw Error('managed actor frame retirement not proven');
+      parentPort.postMessage({kind: 'ack', id, incarnation, ticket, result: null,
+        frame: {...stopped.frame, retired: true}});
       return;
     }
     throw Error('unsupported actor operation');
@@ -94,6 +104,8 @@ parentPort.on('message', request => {
       try {
         // Revoke actor identity BEFORE scrubbing. Its logical host frame
         // already unwound in withManagedActorTurn's finally path.
+        actor.tasks.stop();
+        if (!actor.tasks.isQuiescent()) throw Error('trapped actor tasks not physically quiescent');
         actors.delete(id);
         if (actor.frames.stackExecutionCount !== 0 ||
             actor.frames.stackBytesInUse !== 0 ||

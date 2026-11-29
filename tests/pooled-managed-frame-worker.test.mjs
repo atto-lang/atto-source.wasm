@@ -105,7 +105,7 @@ test("fabricated Worker ACK with live managed frames quarantines carrier before 
       }
       return original.call(this,message,...rest);
     };
-    await assert.rejects(actor.send(1n),/invalid managed actor frame quiescence receipt/);
+    await assert.rejects(actor.send(1n),/invalid managed actor frame receipt/);
     assert.equal(injected,true);
     assert.equal(pool.actorCount,0,"actor identity released only after real Worker exit");
   }finally{
@@ -132,7 +132,7 @@ test("fabricated Worker ACK without any managed-frame witness is rejected",{
       }
       return original.call(this,message,...rest);
     };
-    await assert.rejects(actor.send(1n),/invalid managed actor frame quiescence receipt/);
+    await assert.rejects(actor.send(1n),/invalid managed actor frame receipt/);
     assert.equal(pool.actorCount,0);
   }finally{
     Worker.prototype.postMessage=original;
