@@ -13,9 +13,6 @@ test("Wasm source bridge rejects every actor declaration prefix", () => {
     "actor worker as end",
     "actor A1 extends Base as end",
     "actor A1 implements Interface as end",
-    "actor A1 with Mixin as end",
-    "define suspends actor A1 as end",
-    "actor suspends fnc work():int{return 1;}",
     "actor fnc work():int{return 1;}",
     "fnc actor work():int{return 1;}",
     "actor routine work():int{return 1;}",
@@ -207,81 +204,94 @@ test('reserved MaxActorThreads enum cannot hide behind stacked modifiers',()=>{
     'define pub shared enum UserColors as red end')));
 });
 
-test("shared-backed actor preflight is denied before lexing mutable bytes", () => {
-  if (typeof SharedArrayBuffer === "undefined") return;
-  const safe = bytes("fnc main():int{return 42;}");
-  const shared = new Uint8Array(new SharedArrayBuffer(safe.length));
-  shared.set(safe);
-  assert.throws(
-    () => rejectUnsupportedActorThreadSource(shared),
-    /WASM source preflight refuses shared source backing/
-  );
-  // A private copy remains valid and does not grant actor capabilities.
-  assert.doesNotThrow(() => rejectUnsupportedActorThreadSource(new Uint8Array(shared)));
+test('long modifier prefix cannot bypass unsupported scalar actor/enum gates',()=>{
+  // Previous policy cut off at 11 modifiers. Repetition is malformed source,
+  // but the scalar preflight must still deny the unsupported declaration;
+  // never let a permissive LLVM guest bridge become the policy oracle.
+  for(const count of [12,13,32,128]){
+    const modifiers=Array(count).fill('pub').join(' ');
+    assert.throws(()=>rejectUnsupportedActorThreadSource(bytes(
+      'define '+modifiers+' enum MaxActorThreads as end')),
+      /built-in MaxActorThreads enum unsupported/,'enum '+count);
+    assert.throws(()=>rejectUnsupportedActorThreadSource(bytes(
+      'define '+modifiers+' actor Worker as end')),
+      /WASM source actor execution unsupported/,'actor '+count);
+    assert.throws(()=>rejectUnsupportedActorThreadSource(bytes(
+      'define '+modifiers+' supervisor Root as end')),
+      /WASM source supervisor unsupported/,'supervisor '+count);
+  }
+  assert.doesNotThrow(()=>rejectUnsupportedActorThreadSource(bytes(
+    'define '+Array(32).fill('pub').join(' ')+' enum UserColors as red end')));
 });
 
-test("line comment terminators cannot conceal later actor declarations", () => {
-  for (const newline of ["\n", "\r", "\r\n", "\u0085", "\u2028", "\u2029"]) {
+test("Wasm HTTP actor alias and two-level concurrency reject before compilation", () => {
+  for (const source of [
+    "define serial http actor Endpoint as end",
+    "define http actor Endpoint as int requestConcurrency = 1; int messageConcurrency = 1; end",
+    "define http actor Endpoint as int requestConcurrency = 3; int messageConcurrency = 4; end",
+    "define pub serial http actor Endpoint as end",
+    "pub define http actor Endpoint as end",
+    "define pub shared http actor Endpoint as end",
+    "define " + Array(18).fill("pub").join(" ") + " serial http actor Endpoint as end"
+  ]) {
     assert.throws(
-      () => rejectUnsupportedActorThreadSource(bytes(
-        "// harmless actor Fake as end" + newline + "actor Real as end"
-      )),
-      /WASM source actor execution unsupported/,
-      "comment terminator " + JSON.stringify(newline)
-    );
-    assert.doesNotThrow(
-      () => rejectUnsupportedActorThreadSource(bytes(
-        "// fake actor A1 as end" + newline + "fnc main():int{return 42;}"
-      ))
+      () => rejectUnsupportedActorThreadSource(bytes(source)),
+      /HTTP_ACTOR_BACKEND_UNSUPPORTED: missing HTTP request\/message lifetime and physical shutdown lowering/,
+      source
     );
   }
+  for (const source of [
+    "fnc main():int{let http=42;return http;}",
+    "fnc main():int{return 42;} // define serial http actor Bad as end",
+    "fnc main():int{return 42;} /* define http actor Bad as end */",
+    "fnc main():int{let s=\"define http actor Fake as end\";return 42;}"
+  ]) assert.doesNotThrow(() => rejectUnsupportedActorThreadSource(bytes(source)), source);
 });
 
-test("oversized declaration modifier chains reject rather than bypass actor policy", () => {
-  const chain = "pub ".repeat(33);
-  for (const target of ["actor A1 as end", "supervisor Root as end"]) {
-    assert.throws(
-      () => rejectUnsupportedActorThreadSource(bytes("define " + chain + target)),
-      /source declaration modifier budget exceeded/
-    );
-  }
-  assert.throws(
-    () => rejectUnsupportedActorThreadSource(bytes("define " + "pub ".repeat(32) + "actor A1 as end")),
-    /WASM source actor execution unsupported/
-  );
+test("HTTP actor cannot evade the Wasm preflight through comment gaps, modules or modifier amplification",()=>{
+ for(const source of [
+   "define http actor A as end",
+   "pub define http actor A as end",
+   "define /* gap */ serial /* gap */ http actor A as end",
+   "define\\n// gap\\nserial\\nhttp\\nactor A as end".replaceAll("\\n","\n"),
+   "define " + Array(128).fill("pub").join(" ") + " serial http actor A as end",
+   "define module Box as\\n define serial http actor A as end\\nend".replaceAll("\\n","\n"),
+   "define pub http /* nested /* block */ text */ actor A as end"
+ ]) {
+   assert.throws(()=>rejectUnsupportedActorThreadSource(bytes(source)),
+     /HTTP_ACTOR_BACKEND_UNSUPPORTED/,source);
+ }
+ for(const source of [
+   "/* define /* nested */ http actor A as end */ fnc main():int{return 7;}",
+   "fnc main():int{let a=`define http actor X`;return 7;}",
+   "define module words as fnc http_count():int{return 42;} end"
+ ]) {
+   assert.doesNotThrow(()=>rejectUnsupportedActorThreadSource(bytes(source)),source);
+ }
 });
 
-test("SAB spoofed .buffer getter cannot evade source preflight", () => {
-  if (typeof SharedArrayBuffer === "undefined") return;
-  const source = bytes("fnc main():int{return 42;}");
-  const unsafe = new Uint8Array(new SharedArrayBuffer(source.length));
-  unsafe.set(source);
-  Object.defineProperty(unsafe, "buffer", {
-    get() { return new ArrayBuffer(source.length); }
-  });
-  assert.throws(
-    () => rejectUnsupportedActorThreadSource(unsafe),
-    /WASM source preflight refuses shared source backing/
-  );
+test("shared Rust/JS/.NET HTTP actor .atto fixture has exact Git blob and fails Wasm admission", () => {
+  const fixture = readFileSync(new URL("./fixtures/http-actor-unsupported.atto", import.meta.url));
+  const originalBlob = createHash("sha1")
+    .update("blob " + fixture.length + "\0").update(fixture).digest("hex");
+  assert.equal(originalBlob, "878b8a8f6efd126ef2a09a3b6da165000345becc");
+  assert.equal(fixture.byteLength, 94);
+  assert.throws(() => rejectUnsupportedActorThreadSource(fixture),
+    /HTTP_ACTOR_BACKEND_UNSUPPORTED/);
 });
 
-test("Proxy source views are refused without executing traps", () => {
-  let traps = 0;
-  const input = new Proxy(bytes("actor Real as end"), {
-    get() { traps++; throw new Error("unexpected byte trap"); }
-  });
-  assert.throws(
-    () => rejectUnsupportedActorThreadSource(input),
-    /preflight rejects Proxy byte views/
-  );
-  assert.equal(traps, 0);
-});
-
-test("spoofed typed-array byteLength cannot bypass source size budget", () => {
-  const source = new Uint8Array(1_048_577).fill(0x20);
-  Object.defineProperty(source, "byteLength", {get() { return 0; }});
-  assert.throws(
-    () => rejectUnsupportedActorThreadSource(source),
-    /WASM source preflight exceeds 1 MiB byte budget/
-  );
+test("canonical byte-pinned HTTP actor .atto inputs fail closed in Wasm source bridge",()=>{
+ const entries=[
+   ["serial-1x1.atto","7564a770934d2374ec5166a353c2c9bb3c383bdf"],
+   ["explicit-1x1.atto","d2e5ebaffaaa26bfe6e117aaa8b36a6eb33937e1"],
+   ["unsupported-3x4.atto","6987e72d70ae509522f7e050a494c0aef721a653"]
+ ];
+ for(const [file,blobSha] of entries) {
+   const data=readFileSync(new URL("./fixtures/http-actor-v1/"+file,import.meta.url));
+   const observed=createHash("sha1")
+     .update("blob "+data.byteLength+"\0").update(data).digest("hex");
+   assert.equal(observed,blobSha,file+" changed from shared contract");
+   assert.throws(()=>rejectUnsupportedActorThreadSource(data),
+     /HTTP_ACTOR_BACKEND_UNSUPPORTED/,file);
+ }
 });

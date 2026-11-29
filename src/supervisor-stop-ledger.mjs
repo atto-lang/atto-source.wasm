@@ -7,16 +7,34 @@
  * Runtime owner must assert physical child finalization and independently
  * verify any externally applied STOP effect before acknowledging it.
  */
-const validId = value => typeof value === "string" &&
-  value.length > 0 && value.length <= 128 && !value.includes("\0");
+const identifierEncoder = new TextEncoder();
+const unsafeId = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\p{Cf}]/u;
+function validId(value) {
+  if (typeof value !== "string" || value.length === 0 ||
+      value.length > 128 || unsafeId.test(value)) return false;
+  // TextEncoder repairs invalid surrogate pairs. Physical identity must not
+  // acquire different bytes when copied to another compiler/backend.
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (++i >= value.length || value.charCodeAt(i) < 0xdc00 ||
+          value.charCodeAt(i) > 0xdfff) return false;
+    } else if (code >= 0xdc00 && code <= 0xdfff) return false;
+  }
+  return identifierEncoder.encode(value).length <= 128;
+}
 const validGeneration = value => Number.isSafeInteger(value) && value > 0;
+// Physical identities are non-recyclable; bound retained identity history.
+const MAX_TRACKED_PHYSICAL_IDENTITIES = 1_048_576;
 
 export class SupervisorStopLedger {
   #supervisor;
   #group;
   #capacity;
   #nextTurn = 1;
-  #children = new Map();
+  // Live admission is capacity-bounded; stopped tombstones are weakly held.
+  #children = new WeakMap();
+  #residentChildren = 0;
   #tickets = new WeakMap();
   #seenActors = new Set();
   #activeTicket = null;
@@ -33,11 +51,13 @@ export class SupervisorStopLedger {
   register({actorId, incarnation}) {
     if (!validId(actorId) || !validGeneration(incarnation))
       throw new TypeError("invalid physical actor identity/generation");
-    if (this.#children.size >= this.#capacity)
+    if (this.#residentChildren >= this.#capacity)
       throw Error("supervisor child capacity exhausted");
     const physicalKey = JSON.stringify([actorId, incarnation]);
     if (this.#seenActors.has(physicalKey))
       throw Error("duplicate physical actor generation");
+    if (this.#seenActors.size >= MAX_TRACKED_PHYSICAL_IDENTITIES)
+      throw Error("supervisor physical identity history exhausted");
     // No enumerable fields, getters or prototype-bearing methods expose
     // supervisor authority. Cloning/serializing never preserves identity.
     const child = Object.freeze(Object.create(null));
@@ -48,6 +68,7 @@ export class SupervisorStopLedger {
       actorId, incarnation, phase: "active", ticket: null,
       turnGeneration: 0, receipt: null, invoked: false
     });
+    this.#residentChildren++;
     return child;
   }
 
@@ -133,6 +154,9 @@ export class SupervisorStopLedger {
   }
 
   #finish(ticket, state) {
+    // Release one live slot only after confirmed/reconciled STOP. Keep a
+    // weak tombstone while the caller holds its opaque child authority.
+    this.#residentChildren--;
     state.phase = "stopped";
     state.receipt = "acknowledged";
     state.ticket = null;

@@ -1,4 +1,5 @@
 import {types} from "node:util";
+const trustedIsProxy=types.isProxy, trustedIsBytes=types.isUint8Array, trustedApply=Reflect.apply;
 /**
  * Capability-free source preflight for the scalar-only Wasm compiler bridge.
  * No source actors or reactor threads are currently available to a Wasm guest.
@@ -16,21 +17,19 @@ const sharedLength = typeof SharedArrayBuffer === "function"
   ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype,"byteLength").get : null;
 
 export function rejectUnsupportedActorThreadSource(snapshot) {
-  // Reject proxy byte views before instanceof or any caller-controlled trap.
-  if (types.isProxy(snapshot))
-    throw new TypeError("WASM source preflight rejects Proxy byte views");
-  if (!(snapshot instanceof Uint8Array))
+  if (trustedIsProxy(snapshot)) throw new TypeError("WASM source preflight rejects Proxy byte views");
+  if (!trustedIsBytes(snapshot))
     throw new TypeError("source preflight requires immutable snapshot bytes");
   // Apply the same 1 MiB byte cap as the scalar compiler frontends before
   // allocating a decoded copy or scanning long, token-free comment payloads.
   let length, backing;
-  try { length = actualByteLength.call(snapshot); backing = actualBuffer.call(snapshot); }
+  try { length = trustedApply(actualByteLength,snapshot,[]); backing = trustedApply(actualBuffer,snapshot,[]); }
   catch { throw new TypeError("source preflight requires genuine Uint8Array bytes"); }
   if (length > 1_048_576)
     throw Error("WASM source preflight exceeds 1 MiB byte budget");
   if (sharedLength) {
     let shared = false;
-    try { sharedLength.call(backing); shared = true; } catch {}
+    try { trustedApply(sharedLength,backing,[]); shared = true; } catch {}
     if (shared) throw Error("WASM source preflight refuses shared source backing");
   }
   const source = decoder.decode(snapshot);
@@ -90,25 +89,31 @@ export function rejectUnsupportedActorThreadSource(snapshot) {
   // boundary; plain identifiers and property references must remain valid.
   const supervisorModifiers = new Set([
     "pub", "private", "shared", "untrusted", "serial", "abstract",
-    "transform", "pipe", "http", "tcp", "websocket", "stream", "unary",
-    "suspends"
+    "transform", "pipe", "http", "tcp", "ws", "websocket", "stream", "unary", "internal", "external", "suspends", "susp"
   ]);
-  // Fail closed after 32 modifiers instead of silently skipping a declaration.
-  const modifierEnd = start => {
-    let j=start+1, count=0;
-    while (j<tokens.length && supervisorModifiers.has(tokens[j])) {
-      if (++count>32) throw Error("source declaration modifier budget exceeded");
-      j++;
-    }
-    return j;
-  };
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i] === "@" && tokens[i+1] === "ActorMaxThreads")
       throw Error("WASM source actor @ActorMaxThreads unsupported: no guest actor scheduler");
+    if (tokens[i] === "@" &&
+        ["actor_schedule", "ActorSchedule"].includes(tokens[i+1]))
+      throw Error("WASM source actor scheduling unsupported: no guest elastic actor scheduler");
+    // A standalone actor spawn cannot enter the scalar-only delegate even
+    // without a source actor declaration (e.g. imported actor types). This
+    // also fences the grouped with { schedule/resources/init } surface,
+    // including empty blocks, qualified names and generic actor types.
+    // Ordinary property calls (process.spawn(...)), identifiers and inert
+    // source text remain outside this actor-keyword admission gate.
+    if (tokens[i] === "spawn" && tokens[i-1] !== "." &&
+        tokens[i+1] && (/^[\p{ID_Start}_]/u.test(tokens[i+1]) || /^[\uD800-\uDBFF]/.test(tokens[i+1])))
+      throw Error("WASM source actor scheduling unsupported: actor spawn options and guest actor execution require typed lowering");
+    // A spawn-time policy must not be dropped by a scalar-only delegate.
+    if (tokens[i] === "with" && tokens[i+1] === "schedule" && tokens[i+2] === "(")
+      throw Error("WASM source actor scheduling unsupported: no guest elastic actor scheduler");
     if (tokens[i] === "define") {
       // Visibility modifiers may precede the reserved actor-thread enum.
-      // Reuse the bounded scanner for reserved enum and actor/supervisor gates.
-      const j = modifierEnd(i);
+      let j = i + 1;
+      // Reserved actor-thread enum identity cannot hide behind stacked modifiers.
+      while (j < tokens.length && ["pub","private","shared","untrusted","serial","abstract"].includes(tokens[j])) j++;
       if (tokens[j] === "enum" && tokens[j+1] === "MaxActorThreads")
         throw Error("WASM built-in MaxActorThreads enum unsupported: no guest actor scheduler");
     }
@@ -117,7 +122,8 @@ export function rejectUnsupportedActorThreadSource(snapshot) {
     // Recognize both visibility orders without matching text in comments
     // or string literals, and reject before any Wasm artifact is staged.
     if (tokens[i] === "define") {
-      const j = modifierEnd(i);
+      let j = i + 1;
+      while (j < tokens.length && supervisorModifiers.has(tokens[j])) j++;
       if (tokens[j] === "supervisor")
         throw Error("WASM source supervisor unsupported: no typed Failure or CONTROL lowering");
     }
@@ -128,9 +134,30 @@ export function rejectUnsupportedActorThreadSource(snapshot) {
       throw Error("WASM source supervisor unsupported: no typed Failure or CONTROL lowering");
     // Actor declarations cannot enter a scalar-only guest through modifiers.
     if (tokens[i] === "define") {
-      const j = modifierEnd(i);
-      if (tokens[j] === "actor" || tokens[j] === "isoactor")
+      let j = i + 1;
+      let isHttpTransport = false;
+      while (j < tokens.length && supervisorModifiers.has(tokens[j])) {
+        if (tokens[j] === "http") isHttpTransport = true;
+        j++;
+      }
+      if (tokens[j] === "actor" || tokens[j] === "isoactor") {
+        if (isHttpTransport)
+          throw Error("WASM source actor execution unsupported: no guest actor scheduler; HTTP_ACTOR_BACKEND_UNSUPPORTED: missing HTTP request/message lifetime and physical shutdown lowering");
         throw Error("WASM source actor execution unsupported: no guest actor scheduler");
+      }
+    }
+    // These nominal declaration families require separate CONTROL, actor
+    // activation. Ordinary enum declarations remain compiler-owned; only
+    // the reserved MaxActorThreads enum is denied by this actor policy.
+    // Do not mistake contextual identifiers
+    // or ordinary scalar calls for declarations.
+    if(tokens[i]==="define") {
+      let j=i+1;
+      while(j<tokens.length && supervisorModifiers.has(tokens[j]))j++;
+      const kind=tokens[j], next=tokens[j+1];
+      const unsupported=kind==="proxy"&&next==="actor"?"proxy actor":
+        ["grain","scheduler","mailman","protocol","service"].includes(kind)?kind:null;
+      if(unsupported)throw Error("WASM DECL_KIND_UNSUPPORTED: "+unsupported+" requires verified nominal identity/ownership lowering");
     }
     // The Java frontend also accepts bare "actor A1 as ... end",
     // "actor fnc ..." and "fnc actor ..." declaration families.
@@ -138,16 +165,20 @@ export function rejectUnsupportedActorThreadSource(snapshot) {
     // not a declaration; inspect adjacent grammar tokens, not substrings.
     const actorToken = tokens[i] === "actor" || tokens[i] === "isoactor";
     const next = tokens[i+1], afterNext = tokens[i+2];
+    // An unsupported actor callable must not hide after more than six
+    // repeated modifiers. The preflight token ledger is already bounded.
+    let callableCursor = i + 1;
+    if (actorToken)
+      while (callableCursor < tokens.length &&
+             supervisorModifiers.has(tokens[callableCursor])) callableCursor++;
     const actorCallable = actorToken &&
-      (next === "fnc" || next === "routine" ||
-       (supervisorModifiers.has(next) &&
-        (tokens.slice(i+2,i+8).includes("fnc") ||
-         tokens.slice(i+2,i+8).includes("routine"))));
+      (tokens[callableCursor] === "fnc" ||
+       tokens[callableCursor] === "routine");
     const bareActor = actorToken && (
       tokens[i] === "isoactor" ||
       (tokens[i-1] === "shared" || tokens[i-1] === "untrusted") ||
       (next && /^[A-Za-z_][A-Za-z0-9_]*$/.test(next) &&
-       (["as","{","extends","implements","impl","with","<"].includes(afterNext))) ||
+       (["as","{","extends","implements","impl","<"].includes(afterNext))) ||
       actorCallable);
     if (bareActor ||
         (actorToken && (tokens[i-1] === "fnc" || tokens[i-1] === "routine") &&
