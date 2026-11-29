@@ -15,7 +15,28 @@ SHA = "cb28b5678d380f02c5e4e43bd763da04bdb996fe"
 FEATURES = frozenset((
     "source_i64", "checked_i64_overflow", "binary64_ordering",
     "binary32_arithmetic", "bigint_exact", "decimal_exact",
-    "complex_binary64", "decimal_matrix", "source_division_to_float"))
+    "complex_binary64", "decimal_matrix", "source_division_to_float",
+    "math_i64_unary", "binary64_unary", "bigint_unary", "decimal_unary",
+    "bigint_div_rem", "bigint_to_i64_checked", "bigint_to_f64_exact",
+    "bigint_to_f64_nearest", "decimal_round_context", "decimal_to_f64_exact",
+    "decimal_to_f64_nearest", "binary64_strict_profile", "binary64_next_after",
+    "binary64_ulp", "binary64_approx_eq", "binary64_fma", "binary64_sqrt",
+    "binary64_transcendentals"))
+
+# These exact scope-only declarations are not execution evidence. Keep
+# the allowed keys and text independent of the manifest under test.
+SCOPES = {
+    **dict.fromkeys(("bigint_div_rem", "bigint_to_i64_checked",
+                     "bigint_to_f64_exact", "bigint_to_f64_nearest"),
+                    "Shared exact BigInt contract pinned; no guest arbitrary-precision lowering for this operation."),
+    **dict.fromkeys(("decimal_round_context", "decimal_to_f64_exact",
+                     "decimal_to_f64_nearest"),
+                    "Shared Decimal precision contract pinned; no guest Decimal implementation for this operation."),
+    **dict.fromkeys(("binary64_strict_profile", "binary64_next_after",
+                     "binary64_ulp", "binary64_approx_eq", "binary64_fma",
+                     "binary64_sqrt", "binary64_transcendentals"),
+                    "Strict floating contract pinned; guest lowering is absent. JavaScript Number/libm is not accepted as the language implementation."),
+}
 STATUSES = frozenset((
     "unsupported_explicit", "delegated_unverified",
     "implemented_unverified", "reference_only", "blocked_unsound",
@@ -24,11 +45,13 @@ BACKENDS = frozenset(("java", "llvm", "net", "wasm", "forge"))
 EXPECTED_BACKEND = "wasm"  # fixed by repository identity, not user-editable manifest
 
 
-def check_claim_is_not_self_attested(status, proof):
+def check_claim_is_not_self_attested(status, proof, feature=None):
     if status == "verified_compiled":
         raise ValueError(
             "compiled parity requires independently verified protected CI evidence")
-    if proof != {}:
+    expected = ({"scope": SCOPES[feature]}
+                if status == "unsupported_explicit" and feature in SCOPES else {})
+    if proof != expected:
         raise ValueError("unverified feature cannot attach self-reported test evidence")
 
 
@@ -61,7 +84,7 @@ class NumericParityAdmissionTest(unittest.TestCase):
                 self.assertIsInstance(proof, dict)
                 # A manifest, URL and case counts from this same PR cannot
                 # attest to their own compiler execution.
-                check_claim_is_not_self_attested(status, proof)
+                check_claim_is_not_self_attested(status, proof, name)
 
     def test_forged_compiled_status_and_proofs_are_refused(self):
         # Synthetic malicious/self-reported metadata must never promote a
@@ -79,12 +102,34 @@ class NumericParityAdmissionTest(unittest.TestCase):
             check_claim_is_not_self_attested("implemented_unverified", fabricated)
         check_claim_is_not_self_attested("implemented_unverified", {})
 
+    def test_scope_only_metadata_cannot_smuggle_execution_claims(self):
+        for name, scope in SCOPES.items():
+            with self.subTest(feature=name):
+                check_claim_is_not_self_attested(
+                    "unsupported_explicit", {"scope": scope}, name)
+                for proof in ({"scope": scope, "executed_positive_cases": 1},
+                              {"scope": "guest verified"}, {}, {"scope": scope + " "}):
+                    with self.assertRaisesRegex(ValueError, "self-reported"):
+                        check_claim_is_not_self_attested("unsupported_explicit", proof, name)
+                with self.assertRaisesRegex(ValueError, "self-reported"):
+                    check_claim_is_not_self_attested(
+                        "implemented_unverified", {"scope": scope}, name)
+                with self.assertRaisesRegex(ValueError, "independently verified"):
+                    check_claim_is_not_self_attested(
+                        "verified_compiled", {"scope": scope}, name)
+        with self.assertRaisesRegex(ValueError, "self-reported"):
+            check_claim_is_not_self_attested(
+                "unsupported_explicit", {"scope": next(iter(SCOPES.values()))}, "source_i64")
+
     def test_manifest_states_are_conservatively_scoped(self):
         d = json.loads(MANIFEST.read_text(encoding="utf-8"))
         b, c = d["backend"], d["capabilities"]
         if b == "wasm":
-            self.assertEqual(c["source_i64"], "delegated_unverified")
-            self.assertNotIn("verified_compiled", c.values())
+            for name in FEATURES:
+                expected = ("delegated_unverified"
+                            if name in ("source_i64", "checked_i64_overflow")
+                            else "unsupported_explicit")
+                self.assertEqual(c[name], expected, name)
         elif b in ("net", "forge"):
             for name in ("binary64_ordering", "binary32_arithmetic",
                          "bigint_exact", "decimal_exact", "decimal_matrix"):
