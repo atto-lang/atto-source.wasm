@@ -58,4 +58,9 @@ test('compiler-owned negative diagnostic cannot be spoofed by source path or Cla
  assert.equal(compilerOwnedDenial('Error: command failed (/tmp/xx/compiler-exact): cannot open /tmp/07-unknown-reject.ores',category),false);
  assert.equal(compilerOwnedDenial('Error: command failed (/tmp/xx/compiler-exact): unbound identifier\nstack backtrace',category),false);
  assert.equal(compilerOwnedDenial('Error: command failed (/tmp/xx/compiler-exact): internal compiler error: unknown thing',category),false);
+ assert.equal(compilerOwnedDenial('Error: command failed (/tmp/xx/compiler-exact): oreslang-llvmc: cannot read /tmp/unknown.ores',category),false);
+ assert.equal(compilerOwnedDenial('Error: command failed (/tmp/xx/compiler-exact): file /tmp/unknown.ores',category),false);
+ assert.equal(compilerOwnedDenial('Error: another tool failed\ncommand failed (/tmp/xx/compiler-exact): unknown identifier',category),false);
+ const stateful=/unknown/g;
+ for(let i=0;i<2;i++)assert.equal(compilerOwnedDenial('Error: command failed (/tmp/xx/compiler-exact): oreslang-llvmc: unknown identifier: x',stateful),true);
 });
