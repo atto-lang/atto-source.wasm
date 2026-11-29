@@ -202,10 +202,10 @@ test("late monkeypatch of native collections and numeric guards cannot redirect 
     Array.prototype.splice = nativeSplice;
     Array.prototype.sort = nativeSort;
     Array.prototype[Symbol.iterator] = nativeArrayIterator;
+    globalThis.Number = nativeNumber;
     Number.isSafeInteger = nativeSafeInteger;
     Object.is = nativeObjectIs;
     globalThis.BigInt = nativeBigInt;
-    globalThis.Number = nativeNumber;
     Set.prototype.has = nativeSetHas;
     restored = true;
   }
