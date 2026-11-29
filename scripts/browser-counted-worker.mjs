@@ -9,7 +9,7 @@ self.onmessage=async({data})=>{
   try{await verifyCompilerBytes(bytes,wrong,bytes.length);}catch(e){denied=/sha256/.test(e.message);}
   eq(denied,true,'digest denial');await verifyCompilerBytes(bytes,data.pin,bytes.length);
   const c=await createCompiler(bytes);
-  if(!Array.isArray(data.cases)||![17,24].includes(data.cases.length))throw Error('unexpected source corpus size');
+  if(!Array.isArray(data.cases)||data.cases.length!==24)throw Error('unexpected mandatory raw-Future corpus size');
   eq(new Set(data.cases.map(x=>x.id)).size,data.cases.length,'unique case ids');
   self.postMessage({line:'BROWSER_COMPILER '+data.head+' '+data.tree+' '+data.pin});
   for(const x of data.cases){

@@ -1,4 +1,3 @@
-import {types} from "node:util";
 import {copyPrivateBytes, copyPrivateBytesInto, refreshPrivateMemoryView} from "./actor-frame-bytes.mjs";
 
 // Host-only experimental actor-owned region. NOT attached to a guest module.
@@ -24,6 +23,12 @@ const trustedArrayPush = Array.prototype.push;
 const trustedArrayPop = Array.prototype.pop;
 const trustedWasmMemory = WebAssembly.Memory;
 const trustedFreeze = Object.freeze;
+const trustedSetPrototypeOf = Object.setPrototypeOf;
+const trustedSafeInteger = Number.isSafeInteger;
+const trustedSetHas = Set.prototype.has;
+const trustedWeakMapHas = WeakMap.prototype.has;
+// Dense private lists with no inherited numeric setters or species callbacks.
+const privateList = () => trustedSetPrototypeOf([], null);
 const trustedMap = Map;
 const trustedWeakMap = WeakMap;
 const trustedMapGet = Map.prototype.get;
@@ -35,13 +40,34 @@ const trustedMapSize = Object.getOwnPropertyDescriptor(Map.prototype, "size").ge
 const trustedWeakMapGet = WeakMap.prototype.get;
 const trustedWeakMapSet = WeakMap.prototype.set;
 const trustedWeakMapDelete = WeakMap.prototype.delete;
-const trustedIsUint8Array = types.isUint8Array;
-const trustedIsSharedArrayBuffer = types.isSharedArrayBuffer;
+// Native internal-slot checks work across realms without Node-specific modules.
+const nativeTypedArrayTag = Object.getOwnPropertyDescriptor(typedArrayProto, Symbol.toStringTag).get;
+const nativeArrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
+const trustedIsUint8Array = value => {
+  try { return trustedApply(nativeTypedArrayTag, value, []) === "Uint8Array"; }
+  catch { return false; }
+};
+const trustedIsSharedArrayBuffer = value => {
+  try { trustedApply(nativeArrayBufferByteLength, value, []); return false; }
+  catch { return true; }
+};
+const trustedObjectIs = Object.is;
+const trustedBigInt = BigInt;
+const trustedNumber = Number;
 const trustedMemoryBuffer = Object.getOwnPropertyDescriptor(
   WebAssembly.Memory.prototype, "buffer").get;
 const ownedBytes = memory => new trustedBytes(trustedApply(trustedMemoryBuffer, memory, []));
 const scrub = (bytes, start = 0, end = trustedApply(nativeByteLength, bytes, [])) =>
   trustedApply(trustedFill, bytes, [0, start, end]);
+
+// Host-only Option shape; not a guest Option<T> object or a borrowed view.
+const NO_RANGE = Object.freeze({kind: "None"});
+function strictIndex(value, label) {
+  if (typeof value === "bigint") return value;
+  if (typeof value === "number" && trustedSafeInteger(value) &&
+      !trustedObjectIs(value, -0)) return trustedBigInt(value);
+  throw new TypeError(label + " requires an exact integer");
+}
 
 export class ActorArena {
   #memory;
@@ -49,11 +75,11 @@ export class ActorArena {
   #actor;
   #incarnation;
   #turn = null;
-  #handles = new WeakMap();
-  #scratch = new WeakMap();
+  #handles = new trustedWeakMap();
+  #scratch = new trustedWeakMap();
   // Issued lifetime-only leases keep the backing memory reachable until the
   // last async/FFI/IO owner acknowledges retirement. They grant no byte access.
-  #lifetimePins = new WeakMap();
+  #lifetimePins = new trustedWeakMap();
   // Actor-owned, bounded managed frame stacks. A distinct, non-shared
   // WebAssembly.Memory belongs to each logical execution. Never expose it.
   // This does not replace the engine's native WebAssembly call stack.
@@ -66,13 +92,13 @@ export class ActorArena {
   #scratchTop = 0;
   #persistentCount = 0;
   #scratchCount = 0;
-  #freePersistent = [];
+  #freePersistent = privateList();
   #closed = false;
 
   constructor({actorId, incarnation, kind = "shared"} = {}) {
-    if (!Number.isSafeInteger(actorId) || actorId <= 0 ||
-        !Number.isSafeInteger(incarnation) || incarnation <= 0 ||
-        !kinds.has(kind)) throw new TypeError("invalid actor arena owner");
+    if (!trustedSafeInteger(actorId) || actorId <= 0 ||
+        !trustedSafeInteger(incarnation) || incarnation <= 0 ||
+        !trustedApply(trustedSetHas, kinds, [kind])) throw new TypeError("invalid actor arena owner");
     this.#actor = actorId;
     this.#incarnation = incarnation;
     // Fixed, bounded linear memory; one 64-KiB persistent and one scratch page.
@@ -123,7 +149,7 @@ export class ActorArena {
   beginTurn() {
     this.#bytes();
     if (this.#turn !== null) throw new Error("actor already admitted");
-    const turn = Object.freeze({});
+    const turn = trustedFreeze({});
     this.#turn = turn;
     return turn;
   }
@@ -139,7 +165,7 @@ export class ActorArena {
     scrub(this.#bytes(), PAGE, PAGE + this.#scratchTop);
     this.#scratchTop = 0;
     this.#scratchCount = 0;
-    this.#scratch = new WeakMap();
+    this.#scratch = new trustedWeakMap();
     this.#turn = null;
   }
 
@@ -150,18 +176,18 @@ export class ActorArena {
     if (this.#pendingLifetimePins >= MAX_HANDLES) {
       throw new RangeError("actor arena lifetime pin quota exhausted");
     }
-    const pin = Object.freeze({});
-    this.#lifetimePins.set(pin, true);
+    const pin = trustedFreeze({});
+    trustedApply(trustedWeakMapSet, this.#lifetimePins, [pin, true]);
     ++this.#pendingLifetimePins;
     return pin;
   }
 
   releaseLifetimePin(pin) {
-    if (!this.#lifetimePins.has(pin)) {
+    if (!trustedApply(trustedWeakMapHas, this.#lifetimePins, [pin])) {
       throw new Error("foreign or unissued actor arena lifetime pin");
     }
-    if (!this.#lifetimePins.get(pin)) return; // idempotent release
-    this.#lifetimePins.set(pin, false);
+    if (!trustedApply(trustedWeakMapGet, this.#lifetimePins, [pin])) return; // idempotent release
+    trustedApply(trustedWeakMapSet, this.#lifetimePins, [pin, false]);
     --this.#pendingLifetimePins;
     if (this.#closed && this.#pendingLifetimePins === 0) {
       this.#finishRetirement();
@@ -190,39 +216,50 @@ export class ActorArena {
 
   #alloc(turn, length, scratch) {
     this.#requireTurn(turn);
-    if (!Number.isSafeInteger(length) || length <= 0 || length > PAGE) {
+    if (!trustedSafeInteger(length) || length <= 0 || length > PAGE)
       throw new RangeError("invalid arena allocation length");
-    }
-    if ((scratch ? this.#scratchCount : this.#persistentCount) >= MAX_HANDLES) {
+    if ((scratch ? this.#scratchCount : this.#persistentCount) >= MAX_HANDLES)
       throw new RangeError("actor arena handle quota exhausted");
-    }
-    let offset;
+    let offset, freeIndex = -1, replacement = null;
     if (scratch) {
       if (length > PAGE - this.#scratchTop) throw new RangeError("actor arena quota exhausted");
       offset = PAGE + this.#scratchTop;
-      this.#scratchTop += length;
-      ++this.#scratchCount;
     } else {
-      // First-fit over bounded free segments. Removed persistent handles cannot
-      // regain authority, even when their bytes are reused at the same offset.
-      const index = this.#freePersistent.findIndex(segment => segment.length >= length);
-      if (index !== -1) {
-        const segment = this.#freePersistent[index];
+      for (let i = 0; i < this.#freePersistent.length; ++i) {
+        if (this.#freePersistent[i].length >= length) { freeIndex = i; break; }
+      }
+      if (freeIndex !== -1) {
+        const segment = this.#freePersistent[freeIndex];
         offset = segment.offset;
-        segment.offset += length;
-        segment.length -= length;
-        if (segment.length === 0) this.#freePersistent.splice(index, 1);
+        // Prepare removal before any state publication. Array.splice would
+        // consult mutable constructor/species even if the method is captured.
+        if (segment.length === length) {
+          replacement = privateList();
+          for (let i = 0; i < this.#freePersistent.length; ++i)
+            if (i !== freeIndex) replacement[replacement.length] = this.#freePersistent[i];
+        }
       } else {
         if (length > PAGE - this.#persistentTop) throw new RangeError("actor arena quota exhausted");
         offset = this.#persistentTop;
-        this.#persistentTop += length;
       }
+    }
+    const handle = trustedFreeze({});
+    const slot = {offset, length};
+    scrub(this.#bytes(), offset, offset + length);
+    trustedApply(trustedWeakMapSet, scratch ? this.#scratch : this.#handles, [handle, slot]);
+    // Commit only after preparation, zeroing and opaque registration succeed.
+    if (scratch) {
+      this.#scratchTop += length;
+      ++this.#scratchCount;
+    } else {
+      if (replacement !== null) this.#freePersistent = replacement;
+      else if (freeIndex !== -1) {
+        const segment = this.#freePersistent[freeIndex];
+        segment.offset += length;
+        segment.length -= length;
+      } else this.#persistentTop += length;
       ++this.#persistentCount;
     }
-    const handle = Object.freeze({});
-    const slot = {offset, length};
-    (scratch ? this.#scratch : this.#handles).set(handle, slot);
-    scrub(this.#bytes(), offset, offset + length);
     return handle;
   }
 
@@ -231,25 +268,34 @@ export class ActorArena {
 
   dropPersistent(turn, handle) {
     this.#requireTurn(turn);
-    const entry = this.#handles.get(handle);
+    const entry = trustedApply(trustedWeakMapGet, this.#handles, [handle]);
     if (!entry) throw new Error("foreign, stale or scratch arena handle");
-    scrub(this.#bytes(), entry.offset, entry.offset + entry.length);
-    this.#handles.delete(handle);
-    --this.#persistentCount;
-    this.#freePersistent.push({...entry});
-    this.#freePersistent.sort((a, b) => a.offset - b.offset);
-    const coalesced = [];
-    for (const segment of this.#freePersistent) {
-      const prior = coalesced[coalesced.length - 1];
-      if (prior && prior.offset + prior.length === segment.offset) prior.length += segment.length;
-      else coalesced.push(segment);
+    // Existing segments are sorted and disjoint. Build a fresh coalesced
+    // list using only own dense indexes; never invoke sort/splice/species.
+    const planned = privateList();
+    const append = segment => {
+      const prior = planned.length === 0 ? null : planned[planned.length - 1];
+      if (prior !== null && prior.offset + prior.length === segment.offset)
+        prior.length += segment.length;
+      else planned[planned.length] = {offset: segment.offset, length: segment.length};
+    };
+    let inserted = false;
+    for (let i = 0; i < this.#freePersistent.length; ++i) {
+      const segment = this.#freePersistent[i];
+      if (!inserted && entry.offset < segment.offset) { append(entry); inserted = true; }
+      append(segment);
     }
-    this.#freePersistent = coalesced;
+    if (!inserted) append(entry);
+    scrub(this.#bytes(), entry.offset, entry.offset + entry.length);
+    trustedApply(trustedWeakMapDelete, this.#handles, [handle]);
+    --this.#persistentCount;
+    this.#freePersistent = planned;
   }
 
   #slot(turn, handle) {
     this.#requireTurn(turn);
-    const entry = this.#handles.get(handle) ?? this.#scratch.get(handle);
+    const entry = trustedApply(trustedWeakMapGet, this.#handles, [handle]) ??
+      trustedApply(trustedWeakMapGet, this.#scratch, [handle]);
     if (!entry) throw new Error("foreign or stale arena handle");
     return entry;
   }
@@ -287,10 +333,72 @@ export class ActorArena {
     }
   }
 
+  // Recoverable bounds check for an actor-owned byte span. The exact physical
+  // turn and unforgeable allocation handle are checked EVEN on a missing
+  // index. A hit returns an owned copy, never a retained alias into Wasm.
+  tryReadBytes(turn, handle, start, count) {
+    const {offset, length} = this.#slot(turn, handle);
+    const i = strictIndex(start, "slice start");
+    const n = strictIndex(count, "slice length");
+    if (i < 0n || n < 0n || i > trustedBigInt(length) ||
+        n > trustedBigInt(length) - i) return NO_RANGE;
+    const lower = offset + trustedNumber(i);
+    const countBytes = trustedNumber(n);
+    // The frame copy helper deliberately rejects zero-length copies; the
+    // optional span API instead admits an empty owned result at a valid bound.
+    const value = countBytes === 0
+      ? new trustedBytes(0)
+      : copyPrivateBytes(this.#bytes(), lower, countBytes);
+    return trustedFreeze({kind: "Some", value});
+  }
+
   write(turn, handle, data) {
     const {offset, length} = this.#slot(turn, handle);
     this.#requireExternalBytes(data, length);
     trustedApply(trustedSet, this.#bytes(), [data, offset]);
+  }
+
+  // Host-only primitive for prospective std.buffer OwnedBytes lowering.
+  // Calls are scoped to the current actor turn and issued private handles.
+  // No byte view or host pointer escapes; this is NOT .atto guest compilation.
+  readUnsigned(turn, handle, relativeOffset, width, endian) {
+    const slot = this.#slot(turn, handle);
+    if (width !== 1 && width !== 2 && width !== 4)
+      throw new RangeError("invalid unsigned byte width");
+    if (endian !== "le" && endian !== "be")
+      throw new TypeError("explicit byte order required");
+    if (!trustedSafeInteger(relativeOffset) || relativeOffset < 0 ||
+        width > slot.length || relativeOffset > slot.length - width)
+      throw new RangeError("byte range out of bounds");
+    const bytes = this.#bytes();
+    let result = 0;
+    for (let i = 0; i < width; i++) {
+      const shift = 8 * (endian === "le" ? i : width - 1 - i);
+      result += bytes[slot.offset + relativeOffset + i] * 2 ** shift;
+    }
+    return result; // always integer <= 4294967295; no JS signed32 coercion
+  }
+
+  writeUnsigned(turn, handle, relativeOffset, width, value, endian) {
+    const slot = this.#slot(turn, handle);
+    if (width !== 1 && width !== 2 && width !== 4)
+      throw new RangeError("invalid unsigned byte width");
+    if (endian !== "le" && endian !== "be")
+      throw new TypeError("explicit byte order required");
+    if (!trustedSafeInteger(relativeOffset) || relativeOffset < 0 ||
+        width > slot.length || relativeOffset > slot.length - width)
+      throw new RangeError("byte range out of bounds");
+    const max = 2 ** (8 * width) - 1;
+    if (!trustedSafeInteger(value) || value < 0 || value > max)
+      throw new RangeError("unsigned byte value out of range");
+    // All validation is before the first byte store. No borrowing, I/O, or
+    // suspension; this owns the physical WebAssembly.Memory region.
+    const bytes = this.#bytes();
+    for (let i = 0; i < width; i++) {
+      const shift = 8 * (endian === "le" ? i : width - 1 - i);
+      bytes[slot.offset + relativeOffset + i] =
+        Math.floor(value / (2 ** shift)) % 256;
+    }
   }
 
   // Host compiler/scheduler primitive. One private 64-KiB frame backing
@@ -328,7 +436,7 @@ export class ActorArena {
 
   pushStackFrame(turn, execution, length) {
     const stack = this.#requireStack(turn, execution);
-    if (!Number.isSafeInteger(length) || length <= 0 || length > PAGE) {
+    if (!trustedSafeInteger(length) || length <= 0 || length > PAGE) {
       throw new RangeError("invalid actor stack frame length");
     }
     if (stack.frames.length >= MAX_STACK_FRAMES) {
@@ -463,10 +571,10 @@ export class ActorArena {
     // Logical retirement fences all future guest operations before waiting
     // for external owners. Physical guest-byte scrubbing follows the last pin.
     this.#closed = true;
-    this.#handles = new WeakMap();
-    this.#scratch = new WeakMap();
+    this.#handles = new trustedWeakMap();
+    this.#scratch = new trustedWeakMap();
     this.#persistentCount = this.#scratchCount = 0;
-    this.#freePersistent = [];
+    this.#freePersistent = privateList();
     if (this.#pendingLifetimePins === 0) this.#finishRetirement();
   }
 }

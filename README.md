@@ -1,6 +1,13 @@
 > **AI agent instructions (organization-wide):** Before working on code, issues, or pull requests, read and follow the [organization `AGENTS.md`](https://github.com/atto-lang/.github/blob/main/AGENTS.md), including its **merge-first stealth-development policy**. Honor any repository-local `AGENTS.md`, explicit holds, and GitHub-enforced rules.
 
 # atto-source.wasm
+## VM isolate execution architecture
+
+A tenant-scoped `OresVM` worker host now assigns separate handles, quotas and shutdown tracking around the existing disposable-worker `runIsolatedCoreGuest`. Node Workers are **not** an OS-level security sandbox.
+
+See [the shared tenant IsolateVM contract](docs/VM_ISOLATE_CONTRACT.md) for lifecycle, V8 lessons, resource retirement, restrictions and remaining acceptance gates.
+
+
 
 WebAssembly backend and worker-based runtime for AttoLang in browsers and server environments. The dotnet runtime will also use wasm to achieve TenantVM isolation.
 
@@ -137,3 +144,9 @@ The canonical compiler emits `atto.browser.guest.v2`: bounded print imports, act
 `runTenantGuest` runs actor instances inside their owning tenant Worker and yields a MessageChannel task between round-robin turns. Every actor has a fresh instance and private non-shared Wasm linear memory. Limits: 16 actors, 10,000 accepted messages per actor, 20,000 aggregate accepted messages, 16 MiB aggregate guest linear memory including main, and 1 MiB per instance. Admission rejects before constructing an actor that would exceed the known per-instance memory budget. The parent Worker owner enforces execution deadline/cancellation; another tenant has its own Worker and continues independently.
 
 `createTurnQueue().yieldTurn()` is the browser carrier primitive for future compiler-lowered Atto Task continuations. It uses MessageChannel rather than nonstandard browser setImmediate or a Promise-only microtask spin. This change supplies scheduling between complete actor turns; source-level `nb`, Task/await, suspended frame ownership and cooperative checkpoints inside a turn still require compiler lowering. The synchronous `runCanonicalGuest` remains available for differential harnesses.
+
+## Repository identity and compatibility
+
+**Current home:** [`atto-lang/atto-source.wasm`](https://github.com/atto-lang/atto-source.wasm). AttoLang was formerly known as Oreslang. Legacy `oreslang-*` commands, package names and `.ores` fixtures are historical compatibility surfaces; migrate each only with corresponding executed tests. The archived legacy repository is not the current development target.
+
+Language implementation and conformance belong to `atto-lang`; independently governed hosted products belong to [`atto-co`](https://github.com/atto-co). Similar repository names do not establish shared Git identity, source provenance or test status. Any future ownership or naming changes must preserve access controls, immutable provenance, compatibility and protected release gates; private source must not be copied as a shortcut.

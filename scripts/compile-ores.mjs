@@ -1,3 +1,4 @@
+import {lexicalTokensForPreflight} from "./atto-template-preflight-tokens.mjs";
 /**
  * Experimental, explicit end-to-end bridge:
  * native AttoLang/legacy source (.atto/.ores -> LLVM IR) -> clang wasm32 -> Wasm module.
@@ -7,6 +8,7 @@ import {spawnSync} from "node:child_process";
 import {types} from "node:util";
 import {snapshotGuestBytes} from "../src/snapshot-guest-bytes.mjs";
 import {rejectBidirectionalSourceControls} from "./source-bidi-admission.mjs";
+import {scalarAt,isSourceNameStart,sourceNameEnd} from "../src/source-unicode-identifiers.mjs";
 import {constants} from "node:fs";
 import {createHash} from "node:crypto";
 import {writeFile,mkdir,mkdtemp,rm,rename,realpath,stat,open} from "node:fs/promises";
@@ -20,6 +22,7 @@ import {assertCheckedOverflowIr} from "./checked-overflow-ir.mjs";
 import {publishAtomicRelease} from "./atomic-release.mjs";
 import {rejectUnsupportedActorThreadSource} from "../src/actor-max-threads-source-policy.mjs";
 import {rejectUnsupportedUnsafeSource} from "../src/unsafe-source-policy.mjs";
+import {rejectRawSourceControls} from "../src/raw-source-control-policy.mjs";
 const projectRoot=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
 const MAX_SOURCE_BYTES=1024*1024,MAX_COMPILER_BYTES=256*1024*1024,MAX_WASM_BYTES=16*1024*1024;
@@ -41,7 +44,7 @@ export function assertScalarSourceHasNoImports(bytes){
    // A CR-only line ending is still a new source line. Otherwise an import
    // after \\r could be hidden from this pre-publication admission check.
    i+=2;
-   while(i<source.length&&!["\r","\n","\u2028","\u2029"].includes(source[i]))i++;
+   while(i<source.length&&!["\r","\n","\u0085","\u2028","\u2029"].includes(source[i]))i++;
    continue;
   }
   if(ch==="/"&&next==="*"){
@@ -69,9 +72,9 @@ export function assertScalarSourceHasNoImports(bytes){
    if(!closed)throw Error("unterminated Oreslang string or character literal");
    continue;
   }
-  if(/[A-Za-z_]/.test(ch)){
-   const begin=i++;
-   while(i<source.length&&/[A-Za-z0-9_]/.test(source[i]))i++;
+  if(isSourceNameStart(scalarAt(source,i))){
+   const begin=i;
+   i=sourceNameEnd(source,i);
    if(source.slice(begin,i)==="import")
     throw Error("source imports require verified complete Wasm module graph");
    continue;
@@ -139,51 +142,7 @@ function tupleV2Tokens(sourceBytes){
   const offset=new TextEncoder().encode(text.slice(0,nul)).byteLength;
   throw Error("WASM source preflight contains NUL byte at byte offset "+offset);
  }
- const tokens=[];
- const MAX_SOURCE_TOKENS=100_000;
- const pushToken=token=>{
-  if(tokens.length>=MAX_SOURCE_TOKENS)
-   throw new RangeError("WASM source preflight token budget exceeded");
-  tokens.push(token);
- };
- const idStart=c=>/[A-Za-z_]/.test(c), idPart=c=>/[A-Za-z0-9_]/.test(c);
- for(let i=0;i<text.length;){
-  const c=text[i];
-  // U+0085 (NEL) is AttoLang whitespace and a //-comment boundary, but
-  // JavaScript /\\s/ excludes it. Treat it consistently or unsupported
-  // declarations can be split into punctuation tokens and evade preflight.
-  if(/\s/.test(c)||c==="\u0085"){i++;continue}
-  if(c==="/"&&text[i+1]==="/"){
-   i+=2;while(i<text.length&&!["\n","\r","\u0085","\u2028","\u2029"].includes(text[i]))i++;continue;
-  }
-  if(c==="/"&&text[i+1]==="*"){
-   const start=i;i+=2;let depth=1;
-   while(i<text.length&&depth){
-    if(text[i]==="/"&&text[i+1]==="*"){if(++depth>128)throw Error("block comment nesting too deep at byte "+start);i+=2}
-    else if(text[i]==="*"&&text[i+1]==="/"){depth--;i+=2}
-    else i++;
-   }
-   if(depth)throw Error("unterminated block comment at byte "+start);
-   continue;
-  }
-  if(c==="\""||c==="'"){
-   const quote=c;const start=i++;let escaped=false,closed=false;
-   while(i<text.length){
-    const q=text[i++];
-    if(escaped){escaped=false;continue}
-    if(q==="\\"){escaped=true;continue}
-    if(q===quote){closed=true;break}
-   }
-   if(!closed)throw Error("unterminated source literal at byte "+start);
-   continue;
-  }
-  if(idStart(c)){
-   const start=i++;while(i<text.length&&idPart(text[i]))i++;
-   pushToken({text:text.slice(start,i),offset:start,id:true});continue;
-  }
-  pushToken({text:c,offset:i,id:false});i++;
- }
- return tokens;
+ return lexicalTokensForPreflight(text);
 }
 
 /**
@@ -192,13 +151,30 @@ function tupleV2Tokens(sourceBytes){
  * remains responsible for full grammar and type checking. A bridge-only
  * rejection is never evidence of native compiler semantic parity.
  */
-export function rejectRetiredSourceOperators(sourceBytes){
+export function rejectRetiredSourceOperators(sourceBytes,operatorProfile="legacy"){
+ if(!["legacy","canonical-i64-v5"].includes(operatorProfile))
+  throw Error("unknown source operator profile");
  const tokens=tupleV2Tokens(sourceBytes);
+ const canonical=operatorProfile==="canonical-i64-v5";
+ const raw=canonical?new TextDecoder("utf-8",{fatal:true}).decode(sourceBytes):"";
  for(let i=0;i<tokens.length;i++){
   const token=tokens[i];
   if(token.id || (token.text!=="%" && token.text!=="^"))continue;
   const isDouble=token.text==="^" && tokens[i+1]?.text==="^" &&
     !tokens[i+1]?.id && tokens[i+1].offset===token.offset+1;
+  // Only the explicit canonical profile delegates adjacent binary XOR.
+  // Reject triple carets and the unapproved compound spelling.
+  if(canonical && isDouble &&
+     !(tokens[i+2]?.offset===token.offset+2 &&
+       ["^","="].includes(tokens[i+2]?.text))) { i++; continue; }
+  if(canonical && !isDouble && token.text==="^"){
+   const previous=tokens[i-1];
+   // The tokenizer omits literals and comments. Inspect the raw gap so
+   // a hidden literal cannot turn an infix caret into a statement boundary.
+   if(previous && ["{",";"].includes(previous.text) &&
+      /^[\s\u0085]*$/u.test(raw.slice(previous.offset+1,token.offset)) &&
+      tokens[i+1]?.text!=="^") continue;
+  }
   const glyph=isDouble?"^^":token.text;
   throw Error("ATTO_REMOVED_OPERATOR: '"+glyph+
     "' is not an AttoLang source operator at offset "+token.offset);
@@ -291,6 +267,59 @@ export function rejectUnsupportedTupleV2Source(sourceBytes){
  * it does NOT recognize a valid layout or replace the compiler/typechecker.
  * There is no ordinary Array<T>, actor shard or scalar fallback for these.
  */
+// No socket imports or lease ABI exist in the scalar Wasm bridge.
+export function rejectUnsupportedSharedTcpPoolSource(sourceBytes) {
+ const tokens=tupleV2Tokens(sourceBytes);
+ for(let i=0;i+3<tokens.length;i++){
+  const receiver=tokens[i],dot=tokens[i+1],name=tokens[i+2],call=tokens[i+3];
+  if(!receiver.id || dot.text!=="." || !name.id || call.text!=="(")continue;
+  if((receiver.text==="tcp"&&name.text==="pool") ||
+     (receiver.text==="pool"&&["acquire_async","open_stream_async"].includes(name.text)) ||
+     (receiver.text==="lease"&&name.text==="exchange_async")){
+   const text=rejectBidirectionalSourceControls(sourceBytes);
+   const byteOffset=new TextEncoder().encode(text.slice(0,receiver.offset)).length;
+   throw Error("wasm guest TCP shared-pool lowering unsupported at byte "+byteOffset);
+  }
+ }
+}
+
+// No nominal graph identity, configured model, or model-run ABI exists in this scalar profile.
+export function rejectUnsupportedModelSource(sourceBytes){
+ const tokens=tupleV2Tokens(sourceBytes);
+ const modifiers=new Set(["pub","private","internal","external","abstract","shared","untrusted","serial"]);
+ for(let i=0;i<tokens.length;i++){
+  if(!(tokens[i].id&&tokens[i].text==="define"))continue;
+  let cursor=i+1;
+  while(tokens[cursor]?.id&&modifiers.has(tokens[cursor].text))cursor++;
+  if(tokens[cursor]?.id&&tokens[cursor].text==="model"){
+   const text=rejectBidirectionalSourceControls(sourceBytes);
+   const byteOffset=new TextEncoder().encode(text.slice(0,tokens[cursor].offset)).length;
+   throw Error("MODEL_LOWERING_UNSUPPORTED: wasm32 requires verified nominal ModelGraph ABI at byte "+byteOffset);
+  }
+ }
+}
+
+// Lexical capability fence for the zero-import scalar profile, not native frontend proof.
+export function rejectUnsupportedCriticalSuspendsSource(sourceBytes){
+ const tokens=tupleV2Tokens(sourceBytes);
+ const effects=new Set(["suspends","susp","suspend","⧖","∂"]);
+ const callables=new Set(["fnc","routine","mtd","method"]);
+ for(let i=0;i<tokens.length;i++){
+  const x=tokens[i].text, next=tokens[i+1]?.text, prev=tokens[i-1]?.text;
+  if(prev===".")continue;
+  const effect=effects.has(x);
+  if(x==="async"&&callables.has(next))throw Error("E_CALLABLE_MODIFIERS: async callable is removed; use suspends");
+  if((x==="critical"&&effects.has(next))||(effect&&next==="critical"))
+   throw Error("E_CALLABLE_MODIFIERS: critical suspends callable is forbidden");
+  if(x==="critical"&&(callables.has(next)||["{","["].includes(next)||prev==="try"||(["pub","private"].includes(prev)&&tokens[i+2]?.text==="(")))
+   throw Error("E_CRITICAL_UNSUPPORTED: scalar Wasm bridge has no scheduler-owned guard");
+  if(effect&&callables.has(next))
+   throw Error("E_SUSPENDS_UNSUPPORTED: scalar Wasm bridge lacks typed continuation lowering");
+  if(x==="await"&&next&&next!==";"&&next!=="="&&next!==")"&&next!=="}")
+   throw Error("E_SUSPENDS_UNSUPPORTED: scalar Wasm bridge lacks typed continuation lowering");
+ }
+}
+
 export function rejectUnsupportedInvertedLayoutSource(sourceBytes){
  const tokens=tupleV2Tokens(sourceBytes);
  const is=(i,text)=>tokens[i]?.id===true&&tokens[i].text===text;
@@ -586,7 +615,7 @@ function run(command,args,{input,cwd}={}){
  }
  return output.stdout||"";
 }
-export async function compileOresToWasm({compiler,source,output,exportName="main",clang=process.env.CLANG||"clang",compilerSha256,environment,publication="legacy",wasmLinker,checkedOverflowOperation}){
+export async function compileOresToWasm({compiler,source,output,exportName="main",clang=process.env.CLANG||"clang",compilerSha256,environment,publication="legacy",wasmLinker,checkedOverflowOperation,operatorProfile="legacy"}){
  absolute(compiler,"compiler");
  absolute(source,"source");
  absolute(output,"output");
@@ -646,6 +675,8 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
  const sourceBytes=sourceSnapshot.bytes;
  // Never silently compile a partial graph, even with a real trusted LLVM binary.
  assertScalarSourceHasNoImports(sourceBytes);
+ // Preserve established diagnostics, then independently fence mutable-host-intrinsic bypasses before delegation.
+ rejectRawSourceControls(sourceBytes);
  const compilerSnapshot=await readBoundedRegularFile(
   compilerPath,MAX_COMPILER_BYTES,"compiler exceeds 256 MiB executable budget");
  if(compilerSnapshot.stat.dev!==compilerStat.dev||compilerSnapshot.stat.ino!==compilerStat.ino)
@@ -662,13 +693,21 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
  rejectUnsupportedActorThreadSource(sourceBytes);
  // Do not delegate retired operators to an old pinned compiler that might
  // still accept them. This is preflight only, not native rejection evidence.
- rejectRetiredSourceOperators(sourceBytes);
+ if(!["legacy","canonical-i64-v5"].includes(operatorProfile))
+  throw Error("unknown source operator profile");
+ if(operatorProfile==="canonical-i64-v5" &&
+    (typeof compilerSha256!=="string" || !/^[a-f0-9]{64}$/.test(compilerSha256)))
+  throw Error("canonical-i64-v5 requires an exact compiler SHA-256 pin");
+ rejectRetiredSourceOperators(sourceBytes,operatorProfile);
  // Fail before compiler execution or artifact staging if this Wasm backend
  // does not own the requested aggregate ABI yet.
  rejectUnsupportedDurableM0Source(sourceBytes);
  rejectUnsupportedStateContainerVirtualActorSource(sourceBytes);
+ rejectUnsupportedModelSource(sourceBytes);
  rejectUnsupportedTupleV2Source(sourceBytes);
  rejectUnsupportedStructuralPatternSource(sourceBytes);
+ rejectUnsupportedSharedTcpPoolSource(sourceBytes);
+ rejectUnsupportedCriticalSuspendsSource(sourceBytes);
  rejectUnsupportedInvertedLayoutSource(sourceBytes);
  rejectMutexResourceClassSource(sourceBytes);
  rejectUnsupportedHeapContainerSource(sourceBytes);

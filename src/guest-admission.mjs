@@ -3,6 +3,8 @@ import {inspectWasmBytes} from "../scripts/inspect-core-memory.mjs";
 import {assertCoreI64Entry} from "../scripts/core-i64-abi.mjs";
 import {snapshotGuestBytes} from "./snapshot-guest-bytes.mjs";
 import {validateCoreOptions} from "./validate-core-options.mjs";
+import {admitSharedReactorOptions} from "./shared-reactor-policy.mjs";
+import {assertVisibilityProfileEntry} from "./visibility-profile.mjs";
 const ownKeys = Reflect.ownKeys;
 const objectKeys = Object.keys;
 const arraySome = Function.prototype.call.bind(Array.prototype.some);
@@ -23,15 +25,24 @@ export function compileAdmittedCoreGuest(input, options = {}) {
   guestNetworkIo = false,
   nioReactors = 0,
   actorPhysicalTurns = 0,
+  criticalGateCount = 0,
+  asyncGeneratorFrames = 0,
+  suspendingCriticalBodies = false,
   hardRealtime = false,
+  websocketMode = "disabled",
+  liveviewUpdates = false,
   namespaceBindings = null,
   threadPolicy = null,
   // Stage-0 WASM does not implement VM-owned physical TCP pooling.
   sharedTcpPool = false,
   tcpPoolLeaseCount = 0,
   tcpPoolPointerSharing = false,
+  schedulerMode = "host",
+  schedulerWorkers = 0,
+  schedulerWorkersMax = 0,
   ...additionalOptions
   } = validateCoreOptions(options, null);
+  admitSharedReactorOptions({schedulerMode,schedulerWorkers,schedulerWorkersMax});
   // This core-wasm.i64-v1 implementation has no guest network host imports,
   // actor scheduler, or safe native reactor bridge. Fail explicitly before
   // compiling any guest bytes. A max=1 actor lease is NOT a supported actor.
@@ -50,8 +61,19 @@ export function compileAdmittedCoreGuest(input, options = {}) {
     throw new TypeError("WASM reactor threads are unsupported in core-wasm.i64-v1");
   if (actorPhysicalTurns !== 0)
     throw new TypeError("WASM physical source actor execution is unsupported");
+  // Explicit zero-capability values only; typed critical and continuation frames are not admitted.
+  if (criticalGateCount !== 0)
+    throw new TypeError("E_CRITICAL_UNLOWERED: Wasm scheduler-owned critical gates unsupported");
+  if (asyncGeneratorFrames !== 0)
+    throw new TypeError("E_ASYNC_GENERATOR_UNLOWERED: Wasm async iterator frames unsupported");
+  if (suspendingCriticalBodies !== false)
+    throw new TypeError("E_CRITICAL_SUSPENSION: suspension in critical bodies is forbidden");
   if (hardRealtime !== false)
     throw new TypeError("WASM hard-real-time scheduling is unsupported");
+  if (websocketMode !== "disabled")
+    throw new TypeError("WASM guest WebSocket client/server transport unsupported");
+  if (liveviewUpdates !== false)
+    throw new TypeError("WASM LiveView session/update actors unsupported");
   // Do not allow a misspelled/forward-compat TCP capability switch to be
   // silently ignored. No guest sockets, pinned readonly slabs, or immutable shared-slab imports, or
   // transport lease ABI exist in this scalar-only profile.
@@ -93,6 +115,7 @@ export function compileAdmittedCoreGuest(input, options = {}) {
     throw Error("guest requires exactly one privately defined, bounded linear memory");
   }
   const module = new WebAssembly.Module(bytes);
+  assertVisibilityProfileEntry(module, entry);
   const imports = WebAssembly.Module.imports(module);
   if (imports.length !== 0) {
     throw Error("host imports denied: " + imports.map(x => x.module + "." + x.name).join(", "));
