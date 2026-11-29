@@ -6,7 +6,7 @@ import {types} from "node:util";
 const isProxy = types.isProxy;
 const isArray = Array.isArray;
 const getPrototypeOf = Object.getPrototypeOf;
-const getOwnPropertyDescriptors = Object.getOwnPropertyDescriptors;
+const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ownKeys = Reflect.ownKeys;
 const hasOwn = Object.hasOwn;
 const createObject = Object.create;
@@ -56,15 +56,15 @@ export function validateCoreOptions(options, allowedNames) {
     throw new TypeError('zero-capability guest options must have no inherited settings');
   if (prototype === plainObjectPrototype && hasNonstandardPrototypeKeys(prototype))
     throw new TypeError('zero-capability guest options must have no inherited settings');
-  const descriptors = getOwnPropertyDescriptors(options);
+  const keys = ownKeys(options);
+  if (keys.length > 32) throw new TypeError('unsupported zero-capability guest option key budget exceeded');
   const approved = createObject(null);
-  const keys = ownKeys(descriptors);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
     if (typeof key !== 'string' || (allowedNames !== null && !isAllowedName(allowedNames, key)))
       throw new TypeError('unsupported zero-capability guest option: ' + toString(key) +
         '; rejects unknown core-guest admission options; unknown guest runner option');
-    const descriptor = descriptors[key];
+    const descriptor = getOwnPropertyDescriptor(options,key);
     if (descriptor.enumerable !== true)
       throw new TypeError('non-enumerable zero-capability guest options are forbidden: ' + key);
     if (!hasOwn(descriptor, 'value'))

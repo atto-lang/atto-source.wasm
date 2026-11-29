@@ -2,12 +2,13 @@
 // The pinned compiler, not this scanner, decides the accepted identifier set.
 const start = /^(?:[_\p{Alphabetic}]|〇)$/u;
 const part = /^(?:[_\p{Alphabetic}\p{Number}]|〇)$/u;
+const apply=Reflect.apply, exec=RegExp.prototype.exec, point=String.prototype.codePointAt, fromPoint=String.fromCodePoint;
 export const scalarAt = (text, offset) => {
-  const cp = text.codePointAt(offset);
-  return cp === undefined ? '' : String.fromCodePoint(cp);
+  const cp = apply(point,text,[offset]);
+  return cp === undefined ? '' : fromPoint(cp);
 };
-export const isSourceNameStart = scalar => start.test(scalar);
-export const isSourceNamePart = scalar => part.test(scalar);
+export const isSourceNameStart = scalar => apply(exec,start,[scalar])!==null;
+export const isSourceNamePart = scalar => apply(exec,part,[scalar])!==null;
 export function sourceNameEnd(text, offset) {
   while (offset < text.length) {
     const c = scalarAt(text, offset);

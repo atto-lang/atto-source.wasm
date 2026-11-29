@@ -74,6 +74,7 @@ try{
  assert.equal(result.integrityNegative,true);assert.equal(result.reuse,true);assert.equal(result.cases,24);assert.equal(result.runtimeControls,6);assert.equal(result.ordinaryDenials,24);
  const passes=lines.filter(l=>l.startsWith('PASS counted-browser '));
  assert.equal(passes.length,result.cases);assert.equal(new Set(passes.map(l=>l.split(' ')[2])).size,result.cases);
+ assert.deepEqual(passes.map(l=>l.split(' ')[2]).sort(),cases.map(c=>c.id).sort(),'every exact corpus id must appear in the Worker receipt');
  assert.ok(lines.includes('BROWSER_COMPILER '+head+' '+tree+' '+pin));
  for(const l of lines)console.log(l);
  console.log('REAL_COUNTED_BROWSER_WORKER_PASS '+result.cases+' source cases; 6 runtime controls; 24 ordinary denials; repeat and digest denial; '+result.agent);
