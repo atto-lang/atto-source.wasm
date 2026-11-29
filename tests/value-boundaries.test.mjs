@@ -9,13 +9,8 @@ import {compileOresToWasm, readBoundedRegularFile} from '../scripts/compile-ores
 const legacyCases = JSON.parse(await readFile(new URL('./value-boundary-rejections.json', import.meta.url)));
 const sharedCases = JSON.parse(await readFile(
   new URL('../contracts/v1/cpu-gpu-nb-unsupported-v1.json', import.meta.url)));
-const taskV2Registry = JSON.parse(await readFile(
+const taskV2Cases = JSON.parse(await readFile(
   new URL('../contracts/v2/cpu-gpu-task-unsupported-v2.json', import.meta.url)));
-// Registry IDs are stable within their contract version, not globally unique.
-// Preserve every canonical fixture and its bytes when composing v1 + v2.
-// In particular gpu-cpu-gpu-nested exists in both versions.
-const taskV2Cases = Object.fromEntries(Object.entries(taskV2Registry).map(
-  ([id, source]) => ['task-v2:' + id, source]));
 const sharedKeys = Object.keys(sharedCases);
 assert.equal(sharedKeys.length, 10, 'the shared ten-case source contract must remain complete');
 assert.equal(new Set(sharedKeys).size, 10, 'no duplicate CPU/GPU/nb case IDs');
@@ -27,8 +22,11 @@ assert.equal(Object.keys(legacyCases).filter(k => Object.hasOwn(sharedCases, k))
   'shared fixtures must not be overwritten by older local corpus');
 assert.equal(Object.keys(taskV2Cases).length, 10, 'CPU/GPU task v2 corpus must remain complete');
 assert.equal(new Set(Object.keys(taskV2Cases)).size, 10, 'no duplicate CPU/GPU task v2 case IDs');
-assert.equal(Object.keys(taskV2Cases).filter(k => Object.hasOwn(sharedCases, k) || Object.hasOwn(legacyCases, k)).length, 0,
-  'v2 task fixtures must have distinct stable IDs');
+// The v1 and v2 contracts may both pin a case, but one ID must name one source.
+assert.equal(Object.keys(taskV2Cases).filter(k =>
+  (Object.hasOwn(sharedCases, k) && sharedCases[k] !== taskV2Cases[k]) ||
+  (Object.hasOwn(legacyCases, k) && legacyCases[k] !== taskV2Cases[k])).length, 0,
+  'v2 task fixtures must not reuse a stable ID for different source');
 for (const [name, source] of Object.entries(taskV2Cases)) {
   assert.match(source, /^pub fnc main\(\):(?:int|void)\{/,
     name + ': exact-source v2 fixture required');
