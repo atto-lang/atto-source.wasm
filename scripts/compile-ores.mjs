@@ -325,6 +325,22 @@ export function rejectUnsupportedSharedTcpPoolSource(sourceBytes) {
  }
 }
 
+// No nominal graph identity, configured model, or model-run ABI exists in this scalar profile.
+export function rejectUnsupportedModelSource(sourceBytes){
+ const tokens=tupleV2Tokens(sourceBytes);
+ const modifiers=new Set(["pub","private","internal","external","abstract","shared","untrusted","serial"]);
+ for(let i=0;i<tokens.length;i++){
+  if(!(tokens[i].id&&tokens[i].text==="define"))continue;
+  let cursor=i+1;
+  while(tokens[cursor]?.id&&modifiers.has(tokens[cursor].text))cursor++;
+  if(tokens[cursor]?.id&&tokens[cursor].text==="model"){
+   const text=rejectBidirectionalSourceControls(sourceBytes);
+   const byteOffset=new TextEncoder().encode(text.slice(0,tokens[cursor].offset)).length;
+   throw Error("MODEL_LOWERING_UNSUPPORTED: wasm32 requires verified nominal ModelGraph ABI at byte "+byteOffset);
+  }
+ }
+}
+
 export function rejectUnsupportedInvertedLayoutSource(sourceBytes){
  const tokens=tupleV2Tokens(sourceBytes);
  const is=(i,text)=>tokens[i]?.id===true&&tokens[i].text===text;
@@ -708,6 +724,7 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
  // does not own the requested aggregate ABI yet.
  rejectUnsupportedDurableM0Source(sourceBytes);
  rejectUnsupportedStateContainerVirtualActorSource(sourceBytes);
+ rejectUnsupportedModelSource(sourceBytes);
  rejectUnsupportedTupleV2Source(sourceBytes);
  rejectUnsupportedStructuralPatternSource(sourceBytes);
  rejectUnsupportedSharedTcpPoolSource(sourceBytes);
