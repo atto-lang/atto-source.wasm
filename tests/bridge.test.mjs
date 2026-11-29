@@ -6,6 +6,7 @@ import {join} from "node:path";
 import {createHash} from "node:crypto";
 import {compileOresToWasm,wasmCoreCompilerArgs} from "../scripts/compile-ores.mjs";
 import {readAtomicRelease} from "../scripts/atomic-release.mjs";
+import {cleanupRealCompilerWorkspace} from "../scripts/cleanup-real-compiler.mjs";
 const hash=b=>createHash("sha256").update(b).digest("hex");
 test("Core-only compiler refuses alternate entry roots before executing any tool",async()=>{
  const dir=await mkdtemp(join(tmpdir(),"atto-wasm-export-roots-"));
@@ -123,7 +124,7 @@ test("valid single entry publishes and executes in legacy and atomic modes (stub
    assert.equal(result.wasmSha256,hash(wasm));
    assert.equal(result.compilerSha256,compilerSha256);
   }
- }finally{await rm(dir,{recursive:true,force:true})}
+ }finally{await cleanupRealCompilerWorkspace(dir)}
 });
 
 test("Wasm bridge refuses commented, duplicated or metadata-only entrypoints",async()=>{
