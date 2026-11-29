@@ -21,7 +21,7 @@ test("Wasm rejects unsupported nominal state, grain and CONTROL declarations",()
     }
   }
 });
-test("Wasm rejects actor modifiers and non-builtin tagged enums without a native compiler",()=>{
+test("Wasm rejects actor modifiers but delegates ordinary enum syntax to the native compiler",()=>{
   for(const head of [
     "define actor", "define pub actor", "pub define actor",
     "define shared actor", "define untrusted actor", "define isoactor",
@@ -32,8 +32,8 @@ test("Wasm rejects actor modifiers and non-builtin tagged enums without a native
       /source actor execution unsupported/,head);
   }
   for(const head of ["define enum", "define pub enum", "pub define enum"]){
-    assert.throws(()=>rejectUnsupportedActorThreadSource(bytes(head+" Variant as end")),
-      /WASM DECL_KIND_UNSUPPORTED: enum/,head);
+    assert.doesNotThrow(()=>rejectUnsupportedActorThreadSource(bytes(head+" Variant as end")),head);
+    assert.throws(()=>rejectUnsupportedActorThreadSource(bytes(head+" MaxActorThreads as end")),/MaxActorThreads/,head);
   }
 });
 
@@ -78,7 +78,7 @@ test("Wasm bridge never executes compiler or publishes artifact for unlowered de
       "define supervisor Root as end",
       "define model M as end",
       "define untrusted actor Worker as end",
-      "define pub enum Variant as end"
+      "define pub scheduler Runtime as end"
     ]){
       await writeFile(source,kind+"\n");
       await assert.rejects(compileOresToWasm({compiler,source,output}),
