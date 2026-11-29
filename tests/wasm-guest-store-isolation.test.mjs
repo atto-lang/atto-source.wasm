@@ -54,6 +54,27 @@ test('compiled wasm32 counter isolates independent instances', async t => {
       first.exports.main(), second.exports.main(),
     ], [1n, 1n, 2n, 2n]);
   });
+  await t.test('two actor-like instances cannot alias guest memory at equal offsets', () => {
+    // Same immutable Module, independent linear memories, no imported host
+    // memory. This is WebAssembly instance storage only; it does NOT prove
+    // Wasmtime actor-per-heap scheduling, IsolateVM, or source .ores lowering.
+    const a = new Uint8Array(first.exports.memory.buffer);
+    const b = new Uint8Array(second.exports.memory.buffer);
+    // Keep scratch away from the LLVM-generated global counter (often at 1024).
+    const address = 8192;
+    assert.equal(a[address], 0);
+    assert.equal(b[address], 0);
+    a[address] = 91;
+    assert.equal(b[address], 0, 'A offset must not alias B offset');
+    b[address] = 73;
+    assert.equal(a[address], 91, 'B write must not change A private memory');
+    const reincarnated = new WebAssembly.Instance(module);
+    const fresh = new Uint8Array(reincarnated.exports.memory.buffer);
+    assert.equal(fresh[address], 0, 'fresh instance memory must be zero-filled');
+    fresh[address] = 17;
+    assert.equal(a[address], 91);
+    assert.equal(b[address], 73);
+  });
   await t.test('memory growth is bounded at two Wasm pages per instance', () => {
     assert.equal(first.exports.memory.buffer.byteLength, 2 * 65536);
     assert.equal(second.exports.memory.buffer.byteLength, 2 * 65536);
@@ -61,6 +82,34 @@ test('compiled wasm32 counter isolates independent instances', async t => {
     assert.throws(() => second.exports.memory.grow(1), RangeError);
     assert.equal(first.exports.memory.buffer.byteLength, 2 * 65536);
     assert.equal(second.exports.memory.buffer.byteLength, 2 * 65536);
+  });
+
+  await t.test('host-visible mutable memory remains private to each live instance', () => {
+    // Wasm pages are independently owned even when the immutable compiled
+    // Module is shared. This only proves WebAssembly.Instance isolation;
+    // native Wasmtime Store residency and host RSS need separate evidence.
+    const firstBytes = new Uint8Array(first.exports.memory.buffer);
+    const secondBytes = new Uint8Array(second.exports.memory.buffer);
+    const scratchOffset = 4096;
+    assert.equal(firstBytes[scratchOffset], 0);
+    assert.equal(secondBytes[scratchOffset], 0);
+    firstBytes[scratchOffset] = 0xa5;
+    assert.equal(firstBytes[scratchOffset], 0xa5);
+    assert.equal(secondBytes[scratchOffset], 0,
+      'one tenant must not observe another tenant host memory write');
+    secondBytes[scratchOffset] = 0x5a;
+    assert.equal(firstBytes[scratchOffset], 0xa5);
+    assert.equal(secondBytes[scratchOffset], 0x5a);
+  });
+
+  await t.test('fresh instance rejects stale mutable state from both tenants', () => {
+    const replacement = new WebAssembly.Instance(module);
+    const bytes = new Uint8Array(replacement.exports.memory.buffer);
+    assert.equal(bytes[4096], 0, 'replacement must not inherit tenant scratch');
+    assert.equal(replacement.exports.main(), 1n);
+    bytes[4096] = 0x11;
+    assert.equal(new Uint8Array(first.exports.memory.buffer)[4096], 0xa5);
+    assert.equal(new Uint8Array(second.exports.memory.buffer)[4096], 0x5a);
   });
   await t.test('fresh incarnation resets without poisoning either neighbor', () => {
     const fresh = new WebAssembly.Instance(module);

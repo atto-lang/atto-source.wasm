@@ -43,9 +43,26 @@ test("all post-admission execution errors reach Store retirement", () => {
   assert.ok(start >= 0 && end > start);
   const invoke = tenant.slice(start, end);
   assert.match(invoke, /let outcome = \(\|\| -> Result<i64, Failure> \{/);
-  assert.match(invoke, /tenant\.store\.set_fuel\(fuel\)\?;/);
-  assert.match(invoke, /\.get_typed_func::<\(\), i64>/);
-  assert.match(invoke, /Ok\(main\.call\(&mut tenant\.store, \(\)\)\?\)/);
+  const begin = invoke.indexOf("let outcome =");
+  const finish = invoke.indexOf("})();", begin);
+  const retirement = invoke.indexOf("if outcome.is_err()", finish);
+  assert.ok(begin >= 0 && finish > begin && retirement > finish);
+  const checked = invoke.slice(begin, finish);
+  const stages = [
+    /let granted = admitted_call_fuel\(tenant\.remaining_fuel, fuel\)\?;/,
+    /tenant\.store\.set_fuel\(granted\)\?;/,
+    /\.get_typed_func::<\(\), i64>\(&mut tenant\.store, "main"\)\?;/,
+    /let output = main\.call\(&mut tenant\.store, \(\)\)\?;/,
+    /let unused = tenant\.store\.get_fuel\(\)\?;/,
+    /debit_used_fuel\(&mut tenant\.remaining_fuel, granted, unused\)\?;/,
+    /Ok\(output\)/
+  ];
+  let prior = -1;
+  for (const stage of stages) {
+    const position = checked.search(stage);
+    assert.ok(position > prior, "missing or misordered fallible step: " + stage);
+    prior = position;
+  }
   assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\)/);
   assert.ok(invoke.indexOf("let outcome =") < invoke.indexOf("if outcome.is_err()"));
   assert.match(invoke, /\n        outcome\n/);
@@ -98,4 +115,18 @@ test("native AOT smoke covers independent memory, trap reincarnation and pin rej
   assert.match(smoke, /growth smoke accepted incorrect AOT digest/);
   assert.match(main, /#\[cfg\(not\(all\(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"\)\)\)\]/);
   assert.match(main, /AOT execution is disabled unless/);
+});
+
+test("native AOT smoke uses real nonterminating Wasm guest and contains out-of-fuel tenant retirement", () => {
+  assert.match(main, /--tenant-fuel-starvation-smoke/);
+  assert.match(main, /let failure=registry\.invoke\(&offender,fuel\)/);
+  assert.match(main, /all fuel consumed/);
+  assert.match(main, /registry\.active_tenants\(\)!=1/);
+  assert.match(main, /healthy tenant lost state after neighbor fuel exhaustion/);
+  assert.match(main, /registry\.invoke\(&offender,fuel\)\.is_ok\(\)/);
+  assert.match(main, /wasmtime_tenant_fuel_starvation=ok/);
+  assert.match(smoke, /for \(;;\)/);
+  assert.match(smoke, /wasmtime_fuel_fixture_initial_turns=ok/);
+  assert.match(smoke, /--tenant-fuel-starvation-smoke/);
+  assert.match(smoke, /fuel smoke accepted an incorrect AOT digest/);
 });

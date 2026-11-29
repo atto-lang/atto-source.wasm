@@ -1,6 +1,9 @@
 #[path="../../profile.rs"] mod profile;
 #[path="../../io.rs"] mod io;
 mod tenant_isolation;
+mod durable_lock_queues;
+// Native Rust reference oracle only; no runtime Wasm host imports or guest ABI.
+#[cfg(test)] mod inverted_columns;
 use std::env;
 use sha2::{Digest,Sha256};
 use wasmtime::{Engine,Instance,Module,Precompiled,Store,StoreLimitsBuilder};
@@ -24,7 +27,9 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  // This is a debug-only regression path, NEVER a tenant security-service API.
  let tenant_smoke=all_args.first().map(String::as_str)==Some("--tenant-isolation-smoke");
  let growth_smoke=all_args.first().map(String::as_str)==Some("--tenant-memory-growth-smoke");
- let args=if tenant_smoke || growth_smoke {&all_args[1..]} else {&all_args[..]};
+ let fuel_smoke=all_args.first().map(String::as_str)==Some("--tenant-fuel-starvation-smoke");
+ let conserve_smoke=all_args.first().map(String::as_str)==Some("--tenant-fuel-conservation-smoke");
+ let args=if tenant_smoke || growth_smoke || fuel_smoke || conserve_smoke {&all_args[1..]} else {&all_args[..]};
  if args.len()!=2 && args.len()!=3{
   return Err("usage (insecure debug only): run-aot LOCAL.cwasm INSECURE_DEV_SHA256 [FUEL]".into());
  }
@@ -55,6 +60,127 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  // A guest-supplied pin or self-reported manifest is never sufficient.
  let module=unsafe{Module::deserialize(&engine,&bytes)?};
  profile::check_abi(&module)?;
+ if conserve_smoke {
+  // This fixture has a finite, small *lifetime* fuel budget. Host calls each
+  // request a larger allowance; a buggy set_fuel(requested) on every call
+  // would permit all 1024 executions to succeed rather than exhausting fuel.
+  let mut registry=tenant_isolation::TenantRegistry::new_for_fuel_conservation_smoke(engine,module,2)?;
+  let offender=registry.admit("fuel-replayed")?;
+  let healthy=registry.admit("fuel-healthy")?;
+  if registry.invoke(&healthy,1_000_000)?!=1 {
+   return Err("conservation fixture healthy tenant could not execute".into());
+  }
+  let mut successes=0u32;
+  let failure=loop {
+   if successes >= 1_024 {
+    return Err("tenant logical fuel replenished across repeated invocations".into());
+   }
+   match registry.invoke(&offender,1_000_000) {
+    Ok(actual) => {
+     successes+=1;
+     if actual!=i64::from(successes) {
+      return Err("fuel conservation guest state changed unexpectedly".into());
+     }
+    }
+    Err(err) => break err,
+   }
+  };
+  if successes<2 {
+   return Err("tenant logical fuel budget too low for multi-call proof".into());
+  }
+  // The failure must be a genuine Wasmtime fuel trap or our explicit
+  // conserved-budget exhaustion, not an ABI or unrelated Wasm failure.
+  let mut source: Option<&(dyn std::error::Error + 'static)> = Some(failure.as_ref());
+  let mut out_of_fuel=false;
+  while let Some(cause)=source {
+   let msg=cause.to_string().to_ascii_lowercase();
+   if msg.contains("out of fuel") || msg.contains("all fuel consumed") ||
+      msg.contains("tenant fuel exhausted") {
+    out_of_fuel=true;
+    break;
+   }
+   source=cause.source();
+  }
+  if !out_of_fuel || registry.active_tenants()!=1 ||
+     registry.invoke(&offender,1_000_000).is_ok() ||
+     registry.begin_shutdown(&offender).is_ok() {
+   return Err("tenant fuel failure did not retire only the offender".into());
+  }
+  if registry.invoke(&healthy,1_000_000)?!=2 {
+   return Err("neighbor tenant failed after lifetime fuel exhaustion".into());
+  }
+  let fresh=registry.admit("fuel-replayed")?;
+  if registry.invoke(&fresh,1_000_000)?!=1 ||
+     registry.invoke(&offender,1_000_000).is_ok() {
+   return Err("tenant reincarnation reused old fuel or stale authority".into());
+  }
+  registry.begin_shutdown(&fresh)?;
+  registry.destroy(&fresh)?;
+  registry.begin_shutdown(&healthy)?;
+  registry.destroy(&healthy)?;
+  if registry.active_tenants()!=0 {
+   return Err("tenant fuel conservation smoke leaked active stores".into());
+  }
+  println!("wasmtime_tenant_fuel_conservation=ok");
+  return Ok(());
+ }
+ if fuel_smoke {
+  // The third invocation is an intentionally nonterminating guest loop.
+  // Fuel must interrupt that guest, retire only its Store, and invalidate
+  // every handle for its old incarnation. This is a bounded-fuel check,
+  // NOT asynchronous host cancellation or a process-security proof.
+  let mut registry=tenant_isolation::TenantRegistry::new(engine,module,2)?;
+  let offender=registry.admit("spin-offender")?;
+  let healthy=registry.admit("spin-healthy")?;
+  if registry.invoke(&offender,fuel)?!=1 ||
+     registry.invoke(&offender,fuel)?!=2 ||
+     registry.invoke(&healthy,fuel)?!=1 {
+   return Err("fuel starvation fixture did not initialize independently".into());
+  }
+  let failure=registry.invoke(&offender,fuel);
+  let mut cause=match &failure {
+   Ok(_) => return Err("nonterminating Wasm tenant completed without exhausting fuel".into()),
+   Err(error) => Some(error.as_ref() as &(dyn std::error::Error + 'static)),
+  };
+  let mut out_of_fuel=false;
+  while let Some(error)=cause {
+   let message=error.to_string().to_ascii_lowercase();
+   if message.contains("all fuel consumed") || message.contains("out of fuel") {
+    out_of_fuel=true;
+    break;
+   }
+   cause=error.source();
+  }
+  if !out_of_fuel {
+   return Err("tenant loop failed without a Wasmtime out-of-fuel cause".into());
+  }
+  if registry.active_tenants()!=1 ||
+     registry.invoke(&offender,fuel).is_ok() ||
+     registry.begin_shutdown(&offender).is_ok() ||
+     registry.destroy(&offender).is_ok() {
+   return Err("fuel-exhausted tenant kept its compartment or authority".into());
+  }
+  if registry.invoke(&healthy,fuel)?!=2 {
+   return Err("healthy tenant lost state after neighbor fuel exhaustion".into());
+  }
+  let fresh=registry.admit("spin-offender")?;
+  // Both tenants intentionally spin on their third call. Healthy already
+  // returned its second value after the offender trapped, proving progress.
+  if registry.invoke(&fresh,fuel)?!=1 ||
+     registry.invoke(&fresh,fuel)?!=2 ||
+     registry.invoke(&offender,fuel).is_ok() {
+   return Err("tenant reincarnation reused stale handle or memory".into());
+  }
+  registry.begin_shutdown(&fresh)?;
+  registry.destroy(&fresh)?;
+  registry.begin_shutdown(&healthy)?;
+  registry.destroy(&healthy)?;
+  if registry.active_tenants()!=0 {
+   return Err("fuel starvation smoke leaked tenant Stores".into());
+  }
+  println!("wasmtime_tenant_fuel_starvation=ok");
+  return Ok(());
+ }
  if growth_smoke {
   // The guest declares memory 1..2 pages: memory.grow(1) is allowed
   // by the Wasm module. The STRICTER debug-only host Store limit of 1
