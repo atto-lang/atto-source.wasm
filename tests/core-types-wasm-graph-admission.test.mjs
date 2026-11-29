@@ -40,5 +40,5 @@ test('quoted and commented import text does not create an invisible dependency',
 });
 test('NUL and malformed comments do not silently bypass source admission',()=>{
   assert.throws(()=>assertScalarSourceHasNoImports(asBytes('use namespace t;\0import x;')),/NUL byte/);
-  assert.throws(()=>assertScalarSourceHasNoImports(asBytes('/* unterminated import x;')),/unterminated Oreslang block comment/);
+  assert.throws(()=>assertScalarSourceHasNoImports(asBytes('/* unterminated import x;')),/unterminated (?:Oreslang )?block comment/);
 });

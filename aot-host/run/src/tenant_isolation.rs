@@ -21,7 +21,7 @@ use wasmtime::{Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder}
 
 type Failure = Box<dyn Error>;
 const MAX_TENANTS: usize = 32;
-const MAX_FUEL: u64 = 100_000_000;
+use crate::tenant_fuel::{MAX_FUEL, admitted_call_fuel, debit_used_fuel};
 const GUEST_MEMORY_BYTES: usize = 2 * 65536;
 
 // Private Arc identity cannot be reconstructed from an untrusted tenant ID
@@ -72,21 +72,6 @@ fn valid_tenant_id(id: &str) -> bool {
     id != "." && id != ".." &&
         (1..=128).contains(&id.len()) &&
         id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-}
-
-// The call allowance can bound one invocation but cannot refill a logical
-// tenant quota. Both the scheduler and the guest are unable to increase it.
-fn admitted_call_fuel(remaining: u64, requested: u64) -> Result<u64, &'static str> {
-    if !(1..=MAX_FUEL).contains(&requested) { return Err("tenant fuel outside admission bounds"); }
-    let granted = remaining.min(requested);
-    if granted == 0 { Err("tenant fuel exhausted") } else { Ok(granted) }
-}
-
-fn debit_used_fuel(remaining: &mut u64, granted: u64, unused: u64) -> Result<(), &'static str> {
-    if granted == 0 || unused > granted { return Err("invalid Wasmtime fuel accounting"); }
-    *remaining = remaining.checked_sub(granted - unused)
-        .ok_or("tenant fuel accounting underflow")?;
-    Ok(())
 }
 
 impl TenantRegistry {
