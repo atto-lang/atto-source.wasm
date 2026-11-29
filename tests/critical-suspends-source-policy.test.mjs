@@ -8,6 +8,9 @@ const cases=[
  ["suspends critical fnc main():void {}","E_CALLABLE_MODIFIERS"],
  ["critical fnc main():int{return 1;}","E_CRITICAL_UNSUPPORTED"],
  ["suspends fnc main():int{return 1;}","E_SUSPENDS_UNSUPPORTED"],
+ ["susp fnc main():int{return 1;}","E_SUSPENDS_UNSUPPORTED"],
+ ["⧖ fnc main():int{return 1;}","E_SUSPENDS_UNSUPPORTED"],
+ ["∂ fnc main():int{return 1;}","E_SUSPENDS_UNSUPPORTED"],
  ["fnc main():int{critical {return 1;}}","E_CRITICAL_UNSUPPORTED"],
  ["fnc main():int{try critical {return 1;} else {return 0;}}","E_CRITICAL_UNSUPPORTED"],
  ["fnc main():int{return await pending;}","E_SUSPENDS_UNSUPPORTED"],
@@ -48,11 +51,17 @@ test("CR and Unicode line separators cannot hide executable critical tokens",()=
 test("unterminated strings and templates fail before compiler invocation",()=>{
  for(const source of [
   'fnc main():int{return "critical',
-  "fnc main():int{return `critical`;}"
+  "fnc main():int{return `critical;}"
  ])assert.throws(()=>rejectUnsupportedCriticalSuspendsSource(bytes(source)),
-  /unterminated source literal|does not support template literal/);
+  /unterminated source literal|unterminated template literal/);
 });
 test("Wasm source policy is independent from host-import and runtime admission",()=>{
  const unsafe="suspends fnc main():int{return await io();}";
  assert.throws(()=>rejectUnsupportedCriticalSuspendsSource(bytes(unsafe)),/E_SUSPENDS_UNSUPPORTED/);
+});
+
+test("contextual scalar names and inert template text remain outside this capability guard",()=>{
+ for(const s of ["fnc main():int{let int critical=7;return critical;}","fnc susp():int{return 42;}","fnc main():string{return `critical suspends`;}"])
+  assert.doesNotThrow(()=>rejectUnsupportedCriticalSuspendsSource(bytes(s)));
+ assert.throws(()=>rejectUnsupportedCriticalSuspendsSource(bytes("fnc main():string{return `value ${await pending}`;}")),/E_SUSPENDS_UNSUPPORTED/);
 });
