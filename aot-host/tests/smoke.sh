@@ -96,13 +96,13 @@ fi
 "$fixtures" generate "$tmp"
 node --input-type=module - "$tmp" <<'JS'
 import {readFileSync} from 'node:fs';
-for (const name of ['valid','start','table','extra-memory','import','element']) {
+for (const name of ['valid','start','table','extra-memory','import','element','simd','tail-call']) {
   const bytes=readFileSync(process.argv[2]+'/'+name+'.wasm');
   if (!WebAssembly.validate(bytes)) throw Error(name+' negative fixture is malformed');
 }
 JS
 "$builder" "$tmp/valid.wasm" "$(sha256sum "$tmp/valid.wasm" | cut -d ' ' -f 1)" "$tmp/valid.cwasm" > "$tmp/valid.meta"
-for reason in start table extra-memory import element; do
+for reason in start table extra-memory import element simd tail-call; do
   if "$builder" "$tmp/$reason.wasm" "$(sha256sum "$tmp/$reason.wasm" | cut -d ' ' -f 1)" "$tmp/$reason.cwasm" > /dev/null 2>&1; then
     echo "AOT precompiler admitted forbidden $reason section" >&2
     exit 1
@@ -256,6 +256,13 @@ tenant_pin="$(sed -n 's/^aot_sha256=//p' "$tmp/tenant-counter.meta")"
 tenant_result="$("$runner" --tenant-isolation-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin")"
 if [[ "$tenant_result" != "wasmtime_tenant_store_isolation=ok" ]]; then
   echo "Wasmtime tenant-store isolation failed: $tenant_result" >&2
+  exit 1
+fi
+# Unlike an individual Wasmtime out-of-fuel call, this compiled-guest test
+# makes repeated successful calls and proves the logical budget is conserved.
+conserve_result="$("$runner" --tenant-fuel-conservation-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin")"
+if [[ "$conserve_result" != "wasmtime_tenant_fuel_conservation=ok" ]]; then
+  echo "Wasmtime tenant lifetime fuel conservation failed: $conserve_result" >&2
   exit 1
 fi
 if "$runner" --tenant-isolation-smoke "$tmp/tenant-counter.cwasm" "$(printf '0%.0s' {1..64})" > /dev/null 2>&1; then
