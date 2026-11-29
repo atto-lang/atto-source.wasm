@@ -3,8 +3,25 @@ import {createHash, randomBytes} from 'node:crypto';
 import {snapshotGuestBytes} from './snapshot-guest-bytes.mjs';
 import {inspectWasmBytes} from '../scripts/inspect-core-memory.mjs';
 import {assertScalarActorAbi} from '../scripts/actor-scalar-abi.mjs';
+import {validManagedFrameReceipt} from './pooled-actor-frame-turn.mjs';
 
 const I64_MIN = -(1n << 63n), I64_MAX = (1n << 63n) - 1n;
+// Experimental worker host supports fixed workers (1..4), actor-local
+// private memory, and serial per-actor turns; NOT source-level elastic actors.
+const UNSUPPORTED_ELASTIC_OPTIONS = Object.freeze([
+  'maxParallelism', 'max_parallelism', 'minParallelism', 'min_parallelism',
+  'poolSize', 'pool_size', 'pool', 'affinity', 'threadAffinity',
+  'schedule', 'actorSchedule', 'actor_schedule', 'pinnedWorker',
+  'dedicatedWorker'
+]);
+function rejectElasticOptions(options) {
+  if (!options || typeof options !== 'object')
+    throw new TypeError('WASM actor options must be an object');
+  for (const key of UNSUPPORTED_ELASTIC_OPTIONS) {
+    if (Object.prototype.hasOwnProperty.call(options, key))
+      throw new TypeError('WASM elastic actor scheduling unsupported: ' + key);
+  }
+}
 const bounded = (n, min, max, name) => {
   if (!Number.isSafeInteger(n) || n < min || n > max) throw new RangeError('invalid ' + name);
   return n;
@@ -26,52 +43,44 @@ export class PooledWasmActors {
   #maxActors;
   #mailboxCapacity;
   #timeoutMs;
-  #terminationTimeoutMs;
+  #isolation;
+  #threadPolicy;
 
-  constructor({workers = 2, maxActors = 256, mailboxCapacity = 16,
-    timeoutMs = 2000, terminationTimeoutMs = 5000} = {}) {
+  constructor(options = {}) {
+    // Admit only implemented host options BEFORE starting any OS Worker.
+    rejectElasticOptions(options);
+    const {workers = 2, maxActors = 256, mailboxCapacity = 16, timeoutMs = 2000,
+      isolation = 'shared', threadPolicy = null} = options;
+    // Every admitted actor owns private, import-free, non-shared linear memory.
+    // A single OS Worker serializes all turns of actors assigned to it;
+    // distinct workers may execute disjoint actor memories in parallel.
+    if (threadPolicy !== null && threadPolicy !== 'single-threaded')
+      throw new TypeError('unsupported WASM actor pool threading policy');
+    this.#threadPolicy = threadPolicy;
+    // Dedicated mode is an interim physical fault domain, not checked-frame parity.
+    if (isolation !== 'shared' && isolation !== 'dedicated')
+      throw new RangeError('invalid actor carrier isolation mode');
+    this.#isolation = isolation;
     bounded(workers, 1, 4, 'worker count');
     this.#maxActors = bounded(maxActors, 1, 4096, 'actor capacity');
     this.#mailboxCapacity = bounded(mailboxCapacity, 1, 1024, 'mailbox capacity');
     this.#timeoutMs = bounded(timeoutMs, 1, 30000, 'deadline');
-    this.#terminationTimeoutMs = bounded(terminationTimeoutMs, 10, 30000, 'physical exit deadline');
     for (let i = 0; i < workers; i++) {
       const worker = new Worker(new URL('./pooled-actor-worker.mjs', import.meta.url), {
         type: 'module', execArgv: [], env: {},
         resourceLimits: {maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 8}
       });
-      const carrier = {worker, ready: [], active: null, timer: null, dead: false,
-        termination: null, retirePromise: null, exitObserved: null, exited: false,
-        terminationFailed: false, reclaimed: false};
-      // Physical exit is an independently observed boundary. The Promise
-      // returned by terminate() alone is not proof that guest turns stopped.
-      // Register before asynchronous startup or shutdown can emit 'exit'.
-      carrier.exitObserved = new Promise(resolve => worker.on('exit', code => {
-        // EventEmitter permits arbitrary host-side 'exit' emission. Treat
-        // the event as physical evidence only after Node has marked its
-        // native Worker thread as gone. A forged event cannot release memory.
-        if (worker.threadId !== -1) return;
-        if (carrier.exited) return; // Idempotent duplicate notification.
-        carrier.exited = true;
-        resolve(code);
-        // If termination already failed or timed out, a later independent
-        // physical exit can retire pinned leases. This does not retroactively
-        // turn a failed close()/retirement receipt into a success.
-        if (carrier.terminationFailed)
-          this.#finalizeExitedCarrier(carrier, Error('actor carrier late physical exit'));
-      }));
+      const carrier = {worker, ready: [], active: null, timer: null, dead: false, termination: null, retirePromise: null};
       worker.on('message', message => this.#onMessage(carrier, message));
       worker.on('error', error => void this.#retireCarrier(carrier, error));
       worker.on('exit', () => {
-        // EventEmitter allows synthetic exit events; only Node's native
-        // threadId==-1 and the validated exit listener prove quiescence.
-        if (!carrier.exited) return;
-        if (!this.#closed && !carrier.retirePromise)
-          void this.#retireCarrier(carrier, Error('actor carrier exited unexpectedly'));
+        if (!this.#closed) void this.#retireCarrier(carrier, Error('actor carrier exited unexpectedly'));
       });
       this.#carriers.push(carrier);
     }
   }
+  get isolation() {return this.#isolation;}
+  get threadPolicy() {return this.#threadPolicy;}
   get workerCount() {return this.#carriers.length;}
   get actorCount() {return this.#actors.size;}
   get activeWorkerCount() {return this.#carriers.filter(c => !c.dead).length;}
@@ -109,7 +118,7 @@ export class PooledWasmActors {
       try {
         carrier.worker.postMessage({kind: op.kind, id: actor.id,
           incarnation: actor.incarnation, ticket: op.ticket,
-          ...(op.kind === 'init' ? {bytes: op.bytes} : {}),
+          ...(op.kind === 'init' ? {bytes: op.bytes, checkedRecursionV1:actor.checkedRecursionV1} : {}),
           ...(op.kind === 'send' ? {value: op.value} : {})});
       } catch (error) {void this.#retireCarrier(carrier, error);}
       return;
@@ -134,9 +143,8 @@ export class PooledWasmActors {
       // trap after worker-local guest/managed-frame cleanup. Arbitrary traps,
       // engine stack exhaustion, timeouts and cleanup failures stay fatal to
       // the entire carrier. A malformed actor-fault receipt is never success.
-      const acceptedActorFault = message.code === 'WASM_UNREACHABLE_V1' ||
-        message.code === 'STACK_BUDGET_EXHAUSTED_V1';
-      if (op.kind !== 'send' || !acceptedActorFault ||
+      const acceptedFault=message.code==='WASM_UNREACHABLE_V1'||(actor.checkedRecursionV1&&message.code==='STACK_BUDGET_EXHAUSTED_V1');
+      if (op.kind !== 'send' || !acceptedFault ||
           message.result !== null ||
           !message.frame || message.frame.schemaVersion !== 1 ||
           message.frame.frameBytes !== 16 ||
@@ -150,9 +158,7 @@ export class PooledWasmActors {
       carrier.active = null;
       actor.phase = 'retired';
       this.#actors.delete(actor.id);
-      const error = message.code === 'STACK_BUDGET_EXHAUSTED_V1'
-        ? Error('WASM actor isolated fault: STACK_BUDGET_EXHAUSTED_V1')
-        : Error('WASM actor isolated fault: WASM_UNREACHABLE_V1');
+      const error = Error('WASM actor isolated fault: '+message.code);
       for (const pending of actor.pending) pending.reject(error);
       actor.pending.clear();
       actor.queue.length = 0;
@@ -168,17 +174,8 @@ export class PooledWasmActors {
           message.result < I64_MIN || message.result > I64_MAX)) ||
         (op.kind !== 'send' && message.result !== null))
       return void this.#retireCarrier(carrier, Error('invalid actor result ABI'));
-    // One synchronous WebAssembly guest turn must fully unwind its separate,
-    // actor-owned managed frame domain BEFORE the pooled carrier ACKs it.
-    // This receipt is trusted Worker bookkeeping, not proof that guest locals
-    // are compiler-lowered into managed frames or an external attestation.
-    if (!message.frame || message.frame.schemaVersion !== 1 ||
-        message.frame.frameBytes !== 16 ||
-        message.frame.activeExecutions !== 0 ||
-        message.frame.frameBytesInUse !== 0 ||
-        message.frame.retired !== (op.kind === 'stop'))
-      return void this.#retireCarrier(carrier,
-        Error('invalid managed actor frame quiescence receipt'));
+    if (!validManagedFrameReceipt(message.frame, op.kind === 'stop'))
+      return void this.#retireCarrier(carrier, Error('invalid managed actor frame receipt'));
     clearTimeout(carrier.timer);
     carrier.timer = null;
     carrier.active = null;
@@ -189,61 +186,17 @@ export class PooledWasmActors {
     op.resolve(message.result);
     this.#pump(carrier);
   }
-  // Single physical-reclamation authority. A timeout, failed terminate()
-  // receipt, or forged EventEmitter exit alone can never invoke this path.
-  #finalizeExitedCarrier(carrier, reason) {
-    if (!carrier.exited || carrier.worker.threadId !== -1 || carrier.reclaimed)
-      return false;
-    carrier.reclaimed = true;
-    carrier.dead = true;
-    clearTimeout(carrier.timer);
-    carrier.timer = null;
-    for (const actor of this.#actors.values()) {
-      if (actor.carrier !== carrier) continue;
-      actor.phase = 'retired';
-      for (const op of actor.pending) op.reject(reason);
-      actor.pending.clear();
-      actor.queue.length = 0;
-      actor.outstanding = 0;
-      this.#actors.delete(actor.id);
-    }
-    carrier.ready.length = 0;
-    carrier.active = null;
-    return true;
-  }
-
   // Shared-carrier failure domains: a guest trap, deadline, forged receipt or
   // unexpected Worker exit retires ONLY the actors pinned to that carrier.
   // Accepted work is not settled until physical Worker termination confirms.
   #terminateCarrier(carrier) {
     if (carrier.termination) return carrier.termination;
-    // Timer completion is a *failure*, never evidence of physical quiescence.
-    // Keep leases and Worker references pinned when exit cannot be observed.
-    let deadline;
-    const timedOut = new Promise((_, reject) => {
-      deadline = setTimeout(() =>
-        reject(Error('actor carrier termination unconfirmed: physical exit deadline exceeded')),
-        this.#terminationTimeoutMs);
-    });
-    const completion = Promise.resolve().then(async () => {
-      // An independently observed exit already proves quiescence; don't call
-      // terminate() again on an exited Worker (which can reject or hang).
-      if (carrier.exited) return;
+    carrier.termination = Promise.resolve().then(() => {
       const receipt = carrier.worker.terminate();
       if (!receipt || typeof receipt.then !== 'function')
         throw Error('actor carrier returned no physical termination receipt');
-      // Require BOTH the termination receipt and the real Worker exit event.
-      await receipt;
-      await carrier.exitObserved;
+      return receipt;
     });
-    carrier.termination = Promise.race([completion, timedOut]).catch(error => {
-      carrier.terminationFailed = true;
-      // A rejected terminate() receipt is still a failure for the caller.
-      // If independently observed exit has occurred, the lease is nevertheless
-      // safe to reclaim. If exit occurs later, the listener above recovers it.
-      this.#finalizeExitedCarrier(carrier, Error('actor carrier termination unconfirmed'));
-      throw error;
-    }).finally(() => clearTimeout(deadline));
     return carrier.termination;
   }
 
@@ -257,19 +210,28 @@ export class PooledWasmActors {
       if (actor.carrier === carrier) actor.phase = 'quarantining';
     }
     carrier.retirePromise = this.#terminateCarrier(carrier).then(
-      () => { this.#finalizeExitedCarrier(carrier, error); },
       () => {
+        for (const actor of this.#actors.values()) {
+          if (actor.carrier !== carrier) continue;
+          actor.phase = 'retired';
+          for (const op of actor.pending) op.reject(error);
+          actor.pending.clear();
+          actor.queue.length = 0;
+          this.#actors.delete(actor.id);
+        }
+        // Memory may be released only after the terminated Worker cannot
+        // execute any more guest turns. Drop dead dispatch references here.
+        carrier.ready.length = 0;
+        carrier.active = null;
+      }, () => {
         const reason = Error('actor carrier termination unconfirmed');
-        // A failed receipt does NOT authorize cleanup. But an independently
-        // confirmed physical exit can allow the pinned leases to retire.
-        if (!this.#finalizeExitedCarrier(carrier, reason)) {
-          for (const actor of this.#actors.values()) {
-            if (actor.carrier !== carrier) continue;
-            actor.phase = 'retirement-unconfirmed';
-            for (const op of actor.pending) op.reject(reason);
-            actor.pending.clear();
-            actor.queue.length = 0;
-          }
+        for (const actor of this.#actors.values()) {
+          if (actor.carrier !== carrier) continue;
+          actor.phase = 'retirement-unconfirmed';
+          for (const op of actor.pending) op.reject(reason);
+          actor.pending.clear();
+          actor.queue.length = 0;
+          // Keep actor/instance authority pinned; no safe reclamation proof.
         }
         throw reason;
       }
@@ -293,25 +255,23 @@ export class PooledWasmActors {
       this.#carriers.map(c => this.#terminateCarrier(c))
     ).then(results => {
       const uncertain = results.some(r => r.status !== 'fulfilled');
-      const reason = Error('actor carrier termination unconfirmed');
-      // Release each physically confirmed carrier independently; do not
-      // strand a healthy peer due to another carrier's failed receipt.
-      for (let index = 0; index < this.#carriers.length; index++) {
-        const carrier = this.#carriers[index];
-        if (results[index].status === 'fulfilled') {
-          this.#finalizeExitedCarrier(carrier, error);
-        } else if (!this.#finalizeExitedCarrier(carrier, reason)) {
-          for (const actor of this.#actors.values()) {
-            if (actor.carrier !== carrier) continue;
-            actor.phase = 'retirement-unconfirmed';
-            for (const op of actor.pending) op.reject(reason);
-            actor.pending.clear();
-            actor.queue.length = 0;
-          }
+      const reason = uncertain ? Error('actor carrier termination unconfirmed') : error;
+      for (const actor of this.#actors.values()) {
+        actor.phase = uncertain ? 'retirement-unconfirmed' : 'retired';
+        for (const op of actor.pending) op.reject(reason);
+        actor.pending.clear();
+        actor.queue.length = 0;
+      }
+      // A failed termination is NOT physical quiescence. Keep actor identities
+      // and their carrier references pinned; callers must not infer safe reuse
+      // or reclamation from a rejected close() or the absence of pending work.
+      if (!uncertain) {
+        this.#actors.clear();
+        for (const carrier of this.#carriers) {
+          carrier.ready.length = 0;
+          carrier.active = null;
         }
       }
-      // An independently observed late exit may clean up after this Promise
-      // has rejected, but never changes its fail-closed result.
       if (uncertain) throw reason;
     });
     // Event handlers may initiate a terminal shutdown without an awaiting
@@ -320,7 +280,10 @@ export class PooledWasmActors {
     return this.#shutdownPromise;
   }
 
-  async spawn(bytes, {expectedSha256, trusted = false} = {}) {
+  async spawn(bytes, options = {}) {
+    rejectElasticOptions(options);
+    const {expectedSha256, trusted = false, checkedRecursionV1 = false} = options;
+    if(typeof checkedRecursionV1!=='boolean') throw TypeError('invalid checked recursion ABI selector');
     if (this.#closed) throw Error('actor pool retired');
     // Do not place untrusted or noncooperating code alongside other actors.
     if (trusted !== true) throw Error('pooled WASM actors require trusted guest admission');
@@ -340,22 +303,20 @@ export class PooledWasmActors {
     if (admitted.memoryCount !== 1 || !admitted.hasMemoryMaximum ||
         admitted.memoryInitial !== 2 || admitted.memoryMaximum !== 2)
       throw Error('actor requires private fixed two-page memory');
-    // Parent-side ABI preflight uses the same *exact* opt-in profile as
-    // the Worker. Never enqueue a five-export actor when the typed status
-    // has not been verified, and never grant host imports.
-    const preflightModule = new WebAssembly.Module(admitted.bytes);
-    if (WebAssembly.Module.imports(preflightModule).length)
-      throw Error('pooled actor imports denied before carrier assignment');
-    const checkedRecursionV1 = WebAssembly.Module.exports(preflightModule)
-      .some(e => e.name === 'oreslang_wasm_actor_frame_status' &&
-        e.kind === 'function');
-    assertScalarActorAbi(admitted.bytes, {checkedRecursionV1});
-    const id = ++this.#nextId;
-    const incarnation = randomBytes(16).toString('hex');
+    const preflightModule=new WebAssembly.Module(admitted.bytes);
+    if(WebAssembly.Module.imports(preflightModule).length)throw Error('pooled actor imports denied before carrier assignment');
+    assertScalarActorAbi(admitted.bytes,{checkedRecursionV1});
     const live = this.#carriers.filter(c => !c.dead);
     if (!live.length) throw Error('no live actor carriers');
-    const carrier = live[(id - 1) % live.length];
-    const actor = {id, incarnation, carrier, phase: 'starting', queue: [],
+    // Starting, stopping and unconfirmed actors still occupy a carrier.
+    // No await between selection and insertion: concurrent spawn cannot reuse it.
+    const carrier = this.#isolation === 'dedicated'
+      ? live.find(c => ![...this.#actors.values()].some(actor => actor.carrier === c))
+      : live[this.#nextId % live.length];
+    if (!carrier) throw Error('no isolated actor carrier available');
+    const id = ++this.#nextId;
+    const incarnation = randomBytes(16).toString('hex');
+    const actor = {id, incarnation, carrier, checkedRecursionV1, phase: 'starting', queue: [],
       pending: new Set(), outstanding: 0, queued: false, stopPromise: null};
     this.#actors.set(id, actor);
     await this.#enqueue(actor, 'init', {bytes: snapshot});

@@ -1,6 +1,7 @@
 import {parentPort} from 'node:worker_threads';
 import {inspectWasmBytes} from '../scripts/inspect-core-memory.mjs';
 import {assertScalarActorAbi} from '../scripts/actor-scalar-abi.mjs';
+import {ActorTaskLedger} from './actor-task-lifecycle.mjs';
 import {ActorArena} from './actor-arena.mjs';
 import {withManagedActorTurn} from './pooled-actor-frame-turn.mjs';
 
@@ -9,7 +10,7 @@ import {withManagedActorTurn} from './pooled-actor-frame-turn.mjs';
 const actors = new Map();
 const ABI = ['oreslang_wasm_actor_init', 'oreslang_wasm_actor_on_message',
   'oreslang_wasm_actor_teardown', 'memory'];
-const CHECKED_STATUS_NAME = 'oreslang_wasm_actor_frame_status';
+const CHECKED_STATUS_NAME='oreslang_wasm_actor_frame_status';
 const I64_MIN = -(1n << 63n), I64_MAX = (1n << 63n) - 1n;
 
 parentPort.on('message', request => {
@@ -27,45 +28,33 @@ parentPort.on('message', request => {
           admitted.memoryInitial !== 2 || admitted.memoryMaximum !== 2)
         throw Error('actor requires private fixed two-page memory');
       const module = new WebAssembly.Module(admitted.bytes);
-      // Signature-to-function-index validation assumes the zero-import
-      // profile; deny guest imports BEFORE reading the binary ABI tables.
-      if (WebAssembly.Module.imports(module).length)
-        throw Error('guest imports denied');
+      if (WebAssembly.Module.imports(module).length)throw Error('guest imports denied');
+      const checkedRecursionV1=request.checkedRecursionV1;
+      if(typeof checkedRecursionV1!=='boolean')throw Error('invalid checked actor profile');
+      assertScalarActorAbi(admitted.bytes,{checkedRecursionV1});
       const exported = WebAssembly.Module.exports(module);
-      const checkedRecursionV1 = exported.some(e =>
-        e.name === CHECKED_STATUS_NAME && e.kind === 'function');
-      // The strict binary ABI verifier checks full function signatures.
-      // Four exports = legacy actor. Five = trusted, opted-in typed status.
-      // An extra status-like export of wrong kind can never pass.
-      assertScalarActorAbi(admitted.bytes, {checkedRecursionV1});
-      if (exported.length !== ABI.length + (checkedRecursionV1 ? 1 : 0) ||
+      if (exported.length !== ABI.length+(checkedRecursionV1?1:0) ||
           !ABI.every(name => exported.some(e => e.name === name &&
-            e.kind === (name === 'memory' ? 'memory' : 'function'))) ||
-          (checkedRecursionV1 && !exported.some(e =>
-            e.name === CHECKED_STATUS_NAME && e.kind === 'function')))
+            e.kind === (name === 'memory' ? 'memory' : 'function'))))
         throw Error('invalid scalar actor export ABI');
+      if (WebAssembly.Module.imports(module).length) throw Error('guest imports denied');
       const instance = new WebAssembly.Instance(module, {});
       const e = instance.exports;
       if (e.oreslang_wasm_actor_init.length !== 0 ||
           e.oreslang_wasm_actor_on_message.length !== 1 ||
           e.oreslang_wasm_actor_teardown.length !== 0 ||
-          (checkedRecursionV1 &&
-            (typeof e[CHECKED_STATUS_NAME] !== 'function' ||
-             e[CHECKED_STATUS_NAME].length !== 0)) ||
           !(e.memory instanceof WebAssembly.Memory))
         throw Error('invalid actor function arity or memory');
-      // The host mints monotone actor IDs and independent random incarnation
-      // tokens. Numeric arena incarnation=1 is safe only because this Worker
-      // never reuses actor IDs; the transport checks the exact random token.
-      const actor = {incarnation, exports: e, checkedRecursionV1,
+      // The authenticated transport incarnation is independent of the arena's
+      // numeric identity. The host never reuses an actor id in this pool.
+      const actor = {incarnation, exports: e, checkedRecursionV1, tasks: new ActorTaskLedger(),
         frames: new ActorArena({actorId: id, incarnation: 1})};
       actors.set(id, actor);
       const opened = withManagedActorTurn(actor.frames,
         () => e.oreslang_wasm_actor_init());
-      if (checkedRecursionV1 && e[CHECKED_STATUS_NAME]() !== 0)
-        throw Error('checked actor published terminal frame status during INIT');
-      parentPort.postMessage({kind: 'ack', id, incarnation, ticket,
-        result: null, frame: {...opened.frame, retired: false}});
+      if(checkedRecursionV1&&e[CHECKED_STATUS_NAME]()!==0)throw Error('checked actor published terminal frame status during INIT');
+      parentPort.postMessage({kind: 'ack', id, incarnation, ticket, result: null,
+        frame: {...opened.frame, retired: false}});
       return;
     }
     const actor = actors.get(id);
@@ -77,28 +66,34 @@ parentPort.on('message', request => {
         () => actor.exports.oreslang_wasm_actor_on_message(request.value),
         {input: request.value, resultType: 'i64'});
       const result = handled.value;
-      if (actor.checkedRecursionV1 &&
-          actor.exports[CHECKED_STATUS_NAME]() !== 0)
-        throw Error('checked actor returned ordinary i64 despite terminal frame status');
+      if(actor.checkedRecursionV1&&actor.exports[CHECKED_STATUS_NAME]()!==0)throw Error('checked actor returned ordinary i64 despite terminal frame status');
       if (typeof result !== 'bigint' || result < I64_MIN || result > I64_MAX)
         throw Error('actor result must be i64');
-      parentPort.postMessage({kind: 'ack', id, incarnation, ticket,
-        result, frame: {...handled.frame, retired: false}});
+      parentPort.postMessage({kind: 'ack', id, incarnation, ticket, result,
+        frame: {...handled.frame, retired: false}});
       return;
     }
     if (kind === 'stop') {
       // Revoke the binding before guest teardown; failure is terminal for
       // this entire carrier, never a retry on partly retired state.
+      // A future Task continuation bridge must retire every admitted task
+      // before this actor's linear memory can be torn down or recycled.
+      actor.tasks.stop();
+      if (!actor.tasks.isQuiescent())
+        throw Error('actor task physical quiescence not proven');
       actors.delete(id);
       const stopped = withManagedActorTurn(actor.frames,
         () => actor.exports.oreslang_wasm_actor_teardown());
-      if (actor.checkedRecursionV1 &&
-          actor.exports[CHECKED_STATUS_NAME]() !== 0)
-        throw Error('checked actor published terminal status during clean STOP');
+      if(actor.checkedRecursionV1&&actor.exports[CHECKED_STATUS_NAME]()!==0)throw Error('checked actor published terminal status during clean STOP');
       new Uint8Array(actor.exports.memory.buffer).fill(0);
-      actor.frames.retire(); // No outstanding async, FFI or IO lifetime pins.
-      parentPort.postMessage({kind: 'ack', id, incarnation, ticket,
-        result: null, frame: {...stopped.frame, retired: actor.frames.retired}});
+      if (actor.frames.pendingLifetimePins !== 0)
+        throw Error('managed actor frame physical quiescence not proven');
+      actor.frames.retire();
+      if (!actor.frames.retired || actor.frames.stackExecutionCount !== 0 ||
+          actor.frames.stackBytesInUse !== 0)
+        throw Error('managed actor frame retirement not proven');
+      parentPort.postMessage({kind: 'ack', id, incarnation, ticket, result: null,
+        frame: {...stopped.frame, retired: true}});
       return;
     }
     throw Error('unsupported actor operation');
@@ -112,25 +107,17 @@ parentPort.on('message', request => {
       error instanceof WebAssembly.RuntimeError &&
       error.message === 'unreachable';
     const actor = recoverable ? actors.get(id) : null;
-    let typedFrameFailure = false;
-    if (actor?.checkedRecursionV1 && actor.incarnation === incarnation) {
-      try {
-        const terminalCode = actor.exports[CHECKED_STATUS_NAME]();
-        if (terminalCode !== 0 && terminalCode !== 1)
-          throw Error('invalid checked actor terminal status');
-        typedFrameFailure = terminalCode === 1;
-      } catch (statusError) {
-        // A broken status read is a whole-carrier failure, not an
-        // actor-local typed outcome: never forge a terminal receipt.
-        parentPort.postMessage({kind: 'fatal', id, incarnation, ticket,
-          reason: 'checked actor terminal status could not be verified'});
-        return;
-      }
+    let typedFrameFailure=false;
+    if(actor?.checkedRecursionV1&&actor.incarnation===incarnation){
+      try{const status=actor.exports[CHECKED_STATUS_NAME]();if(status!==0&&status!==1)throw Error('invalid terminal status');typedFrameFailure=status===1;}
+      catch{parentPort.postMessage({kind:'fatal',id,incarnation,ticket,reason:'checked actor terminal status could not be verified'});return;}
     }
     if (actor && actor.incarnation === incarnation) {
       try {
         // Revoke actor identity BEFORE scrubbing. Its logical host frame
         // already unwound in withManagedActorTurn's finally path.
+        actor.tasks.stop();
+        if (!actor.tasks.isQuiescent()) throw Error('trapped actor tasks not physically quiescent');
         actors.delete(id);
         if (actor.frames.stackExecutionCount !== 0 ||
             actor.frames.stackBytesInUse !== 0 ||
@@ -142,8 +129,7 @@ parentPort.on('message', request => {
         actor.frames.retire();
         if (!actor.frames.retired) throw Error('actor fault retirement failed');
         parentPort.postMessage({kind: 'actor_fault', id, incarnation, ticket,
-          code: typedFrameFailure ? 'STACK_BUDGET_EXHAUSTED_V1' :
-            'WASM_UNREACHABLE_V1', result: null,
+          code: typedFrameFailure?'STACK_BUDGET_EXHAUSTED_V1':'WASM_UNREACHABLE_V1', result: null,
           frame: {schemaVersion: 1, frameBytes: 16,
             activeExecutions: 0, frameBytesInUse: 0, retired: true}});
         return;

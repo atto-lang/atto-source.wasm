@@ -20,7 +20,7 @@ const deny = env => {
   assert.equal(result.error, undefined);
   assert.equal(result.signal, null);
   assert.notEqual(result.status, 0, 'missing/forged compiler must never be treated as guest PASS');
-  assert.doesNotMatch(result.stdout + result.stderr, /REAL_POOLED_ACTOR_GUEST_EXECUTED=YES/);
+  assert.doesNotMatch(result.stdout + result.stderr, /REAL_POOLED_ACTOR_TESTS_VERIFIED=/);
   return result;
 };
 

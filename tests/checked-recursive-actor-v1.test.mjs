@@ -121,9 +121,9 @@ test("real LLVM-compiled recursive .atto actor A fails at frame 65; B survives S
 
   const pool=new PooledWasmActors({workers:1,maxActors:3,timeoutMs:10000});
   try {
-    const a=await pool.spawn(compiled.wasm,{
+    const a=await pool.spawn(compiled.wasm,{checkedRecursionV1:true,
       trusted:true,expectedSha256:compiled.provenance.wasmSha256});
-    const b=await pool.spawn(compiled.wasm,{
+    const b=await pool.spawn(compiled.wasm,{checkedRecursionV1:true,
       trusted:true,expectedSha256:compiled.provenance.wasmSha256});
     assert.equal(pool.actorCount,2);
     assert.equal(pool.activeWorkerCount,1);
@@ -147,7 +147,7 @@ test("real LLVM-compiled recursive .atto actor A fails at frame 65; B survives S
     assert.equal(pool.activeWorkerCount,1,"same physical carrier survives actor A overflow");
     await assert.rejects(a.send(1n),/not accepting/);
     assert.equal(await b.send(2n),2n,"actor B guest frame/heap unaffected");
-    const fresh=await pool.spawn(compiled.wasm,{
+    const fresh=await pool.spawn(compiled.wasm,{checkedRecursionV1:true,
       trusted:true,expectedSha256:compiled.provenance.wasmSha256});
     assert.equal(await fresh.send(1n),1n,"fresh incarnation starts with private guest frame");
     assert.equal(await b.send(3n),3n);
@@ -206,7 +206,7 @@ test("a checked actor cannot ACK ordinary i64 after publishing terminal status",
   const wasm=compiledSyntheticActor({normalReturnWithTerminal:true});
   const pool=new PooledWasmActors({workers:1,maxActors:1,timeoutMs:5000});
   try{
-    const actor=await pool.spawn(wasm,{trusted:true,expectedSha256:sha256(wasm)});
+    const actor=await pool.spawn(wasm,{checkedRecursionV1:true,trusted:true,expectedSha256:sha256(wasm)});
     await assert.rejects(actor.send(75n),
       /checked actor returned ordinary i64 despite terminal frame status/,
       "terminal frame failure must not masquerade as normal result 75");
@@ -223,7 +223,7 @@ test("forged typed actor-fault receipt lacking final frame retirement never isol
   const pool=new PooledWasmActors({workers:1,maxActors:1,timeoutMs:5000});
   const old=Worker.prototype.postMessage;
   try{
-    const actor=await pool.spawn(wasm,{trusted:true,expectedSha256:sha256(wasm)});
+    const actor=await pool.spawn(wasm,{checkedRecursionV1:true,trusted:true,expectedSha256:sha256(wasm)});
     let forged=false;
     Worker.prototype.postMessage=function(message,...rest){
       if(!forged&&message?.kind==="send"){
