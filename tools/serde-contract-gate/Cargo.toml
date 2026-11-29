@@ -1,5 +1,6 @@
 [package]
 name = "oreslang-serde-contract-gate"
+default-run = "oreslang-serde-contract-gate"
 version = "0.1.0"
 edition = "2021"
 publish = false
