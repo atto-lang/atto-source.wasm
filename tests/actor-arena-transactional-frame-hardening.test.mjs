@@ -160,3 +160,33 @@ test("full-page reuse ignores array species and retains neighbor and stale-handl
   assert.equal(a.read(next, a.allocScratch(next, 65536)).every(x => x === 0), true);
   a.dropPersistent(next, all); a.endTurn(next); a.retire();
 });
+
+test("managed frame metadata is privately owned across push, pop and reuse", () => {
+  const arena = new ActorArena({actorId: 938, incarnation: 1});
+  const turn = arena.beginTurn(), execution = arena.startStack(turn);
+  const desc = Object.getOwnPropertyDescriptor(Array.prototype, "0");
+  let first, second, observed, reused, calls = 0;
+  try {
+    Object.defineProperty(Array.prototype, "0", {configurable: true,
+      set() { calls++; throw Error("inherited frame metadata setter"); }});
+    first = arena.pushStackFrame(turn, execution, 4);
+    arena.writeStackFrame(turn, execution, first, Uint8Array.of(1,2,3,4));
+    arena.popStackFrame(turn, execution, first);
+    second = arena.pushStackFrame(turn, execution, 4);
+    observed = arena.readStackFrame(turn, execution, second);
+    arena.popStackFrame(turn, execution, second);
+  } finally {
+    if (desc) Object.defineProperty(Array.prototype, "0", desc);
+    else delete Array.prototype["0"];
+  }
+  assert.equal(calls, 0);
+  assert.deepEqual([...observed], [0,0,0,0]);
+  reused = arena.pushStackFrame(turn, execution, 4);
+  assert.throws(() => arena.readStackFrame(turn, execution, first), /foreign, stale or non-top/);
+  assert.throws(() => arena.readStackFrame(turn, execution, second), /foreign, stale or non-top/);
+  arena.popStackFrame(turn, execution, reused);
+  arena.finishStack(turn, execution);
+  assert.equal(arena.stackBytesInUse, 0);
+  arena.endTurn(turn);
+  arena.retire();
+});
