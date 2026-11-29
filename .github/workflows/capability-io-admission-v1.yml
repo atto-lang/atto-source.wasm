@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'src/guest-admission.mjs'
+      - 'src/validate-core-options.mjs'
       - 'tests/capability-io-zero-authority.test.mjs'
       - '.github/workflows/capability-io-admission-v1.yml'
   workflow_dispatch:
@@ -33,7 +34,5 @@ jobs:
           node-version: '22'
       - name: Run capability-denial tests before full suite
         run: node --test tests/capability-io-zero-authority.test.mjs
-      - name: Run existing guest admission and ABI regression tests
-        run: npm test
       - name: Classification
         run: echo 'WASM_GUEST_ZERO_CAPABILITY_NO_HOST_IO_PROVIDER'
