@@ -1,3 +1,4 @@
+import {scalarAt,isSourceNameStart,sourceNameEnd} from "../src/source-unicode-identifiers.mjs";
 /** Quote-aware tokens for Wasm host admission; LLVM owns expression typing and codegen.
  * Template text is opaque but interpolation expressions are lexed as code.
  * No shadow interpreter or implicit scalar string lowering is introduced.
@@ -140,9 +141,9 @@ export function lexicalTokensForPreflight(text) {
     push("}",pos++);
     continue;
    }
-   if (wordStart(c)) {
-    const start = pos++;
-    while (wordPart(text[pos])) pos++;
+   if (isSourceNameStart(scalarAt(text,pos))) {
+    const start = pos;
+    pos=sourceNameEnd(text,pos);
     hasExpression=true;
     push(text.slice(start,pos), start, true);
    } else {hasExpression=true;push(c,pos++);}
