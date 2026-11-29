@@ -234,6 +234,102 @@ export async function verifyRealCompiler({
     if (forwardExecuted.value !== 47n || forwardExecuted.admission.hostCapabilities !== 0)
       throw Error("forward-call Oreslang guest produced incorrect result/capabilities");
 
+    // Historical reviewed candidate: LLVM #1015 head 18f12eab339005cc9f8863782f9fa95e8426573d.
+    // Current verifier independently requires the exact source SHA and binary hash;
+    // do not globally freeze later compiler qualification to this retired head.
+    // Explicit Oreslang source exports are source-interface metadata, not
+    // Wasm host exports. Compile byte-distinct programs with identical guest
+    // behavior and require an unchanged Wasm export surface. In particular,
+    // the source alias "public_helper" must never appear in the Wasm export
+    // section merely because Oreslang source exported it.
+    const exportBoundaryCases = [
+      {
+        name:"baseline",
+        source:fileURLToPath(new URL(
+          "../examples/explicit-export-boundary-baseline.ores", import.meta.url))
+      },
+      {
+        name:"explicit-alias",
+        source:fileURLToPath(new URL(
+          "../examples/explicit-export-boundary-alias.ores", import.meta.url))
+      },
+      {
+        name:"file-alias",
+        source:fileURLToPath(new URL(
+          "../examples/explicit-export-boundary-file.ores", import.meta.url))
+      },
+      {
+        name:"package-alias",
+        source:fileURLToPath(new URL(
+          "../examples/explicit-export-boundary-package.ores", import.meta.url))
+      },
+      {
+        name:"multiple-aliases",
+        source:fileURLToPath(new URL(
+          "../examples/explicit-export-boundary-multiple.ores", import.meta.url))
+      }
+    ];
+    const exportBoundary = [];
+    for (const testCase of exportBoundaryCases) {
+      const out = join(work, "explicit-export-boundary-" + testCase.name + ".wasm");
+      const sourceBytes = await readFile(testCase.source);
+      const built = await compileOresToWasm({
+        compiler:pinnedCompiler, compilerSha256, source:testCase.source, output:out,
+        environment:"browser", publication:"atomic"
+      });
+      const verified = await readAtomicRelease(out);
+      if (built.sourceSha256 !== sha256(sourceBytes) ||
+          built.compilerSha256 !== compilerSha256 ||
+          built.wasmSha256 !== sha256(verified.wasm) ||
+          verified.manifest?.wasmSha256 !== built.wasmSha256)
+        throw Error("explicit-export boundary artifact provenance mismatch");
+
+      let module;
+      try {
+        module = new WebAssembly.Module(verified.wasm);
+      } catch {
+        throw Error("explicit-export boundary artifact is not a valid Wasm module");
+      }
+      const exports = WebAssembly.Module.exports(module)
+        .map(entry => Object.freeze({name:entry.name,kind:entry.kind}))
+        .sort((a,b)=>a.name.localeCompare(b.name)||a.kind.localeCompare(b.kind));
+      const imports = WebAssembly.Module.imports(module)
+        .map(entry => Object.freeze({module:entry.module,name:entry.name,kind:entry.kind}))
+        .sort((a,b)=>a.module.localeCompare(b.module)
+          ||a.name.localeCompare(b.name)||a.kind.localeCompare(b.kind));
+      const sourceAliases = new Set([
+        "public_helper", "file_helper", "package_helper", "second_helper"
+      ]);
+      if (exports.some(entry => sourceAliases.has(entry.name)) ||
+          imports.some(entry => sourceAliases.has(entry.name)))
+        throw Error("Oreslang source export alias leaked into Wasm host import/export");
+      if (imports.length !== 0 || verified.manifest.imports.length !== 0)
+        throw Error("source export metadata must not create Wasm host imports");
+
+      const observed = await runIsolatedCoreGuest(verified.wasm, {
+        expectedSha256:built.wasmSha256, timeoutMs:5000
+      });
+      if (observed.value !== 42n || observed.admission.hostCapabilities !== 0)
+        throw Error("explicit-export boundary guest returned incorrect result/capabilities");
+      exportBoundary.push(Object.freeze({
+        name:testCase.name,
+        sourceSha256:built.sourceSha256,
+        wasmSha256:built.wasmSha256,
+        exports:Object.freeze(exports),
+        imports:Object.freeze(imports)
+      }));
+    }
+    const baselineBoundary = JSON.stringify({
+      exports:exportBoundary[0].exports,
+      imports:exportBoundary[0].imports
+    });
+    for (const boundary of exportBoundary.slice(1)) {
+      if (JSON.stringify({exports:boundary.exports,imports:boundary.imports})
+            !== baselineBoundary)
+        throw Error("explicit Oreslang source export changed Wasm host ABI for "
+          + boundary.name);
+    }
+
     // Dispatch-v1 canonical source bytes: actual LLVM frontend -> wasm32 ->
     // zero-import isolated guest. Wasm engine compilation is still runtime JIT.
     // The class case is a real compile/run admission test, not host JS modeling.
@@ -983,6 +1079,8 @@ export async function verifyRealCompiler({
       compilerSha256, wasmSha256:published.wasmSha256,
       sourceSha256:published.sourceSha256, result:executed.value.toString(),
       forwardCallResult:forwardExecuted.value.toString(),
+      explicitSourceExportNativeExposure:"UNCHANGED",
+      explicitSourceExportBoundary:Object.freeze(exportBoundary),
       scalarFixtures:Object.freeze(scalarResults),
       strictNamedIntegerBitXor:Object.freeze(signed64NamedResults),
       portableScalarFixtures:Object.freeze(portableScalarFixtures),
