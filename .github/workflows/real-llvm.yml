@@ -19,6 +19,15 @@ jobs:
     env:
       ORESLANG_LLVM_SOURCE_SHA: b83f540269a256e549cc9160b6b43bf37d33fb0f
     steps:
+      - name: Reject unprotected or non-manual source invocation before secret access
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = 'true'
+          test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
+          test "$GITHUB_REF" = 'refs/heads/main'
+          test "$GITHUB_REF_PROTECTED" = 'true'
+          test "$GITHUB_REPOSITORY" = 'atto-lang/atto-source.wasm'
       - name: Require authorized private LLVM read access
         shell: bash
         env:
