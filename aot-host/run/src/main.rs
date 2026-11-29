@@ -2,6 +2,8 @@
 #[path="../../io.rs"] mod io;
 mod tenant_isolation;
 mod tenant_fuel;
+// Host scheduling reference only; not linked into guest dispatch.
+#[cfg(test)] mod amortized_cooperation;
 mod durable_lock_queues;
 // Native Rust reference oracle only; no runtime Wasm host imports or guest ABI.
 #[cfg(test)] mod inverted_columns;
