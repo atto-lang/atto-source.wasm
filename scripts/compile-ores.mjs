@@ -198,7 +198,7 @@ export function rejectRetiredSourceOperators(sourceBytes,operatorProfile="legacy
   throw Error("unknown source operator profile");
  const tokens=tupleV2Tokens(sourceBytes);
  const canonical=operatorProfile==="canonical-i64-v5";
- const raw=canonical?new TextDecoder("utf-8",{fatal:true}).decode(sourceBytes):"";
+ const raw=rejectBidirectionalSourceControls(sourceBytes);
  for(let i=0;i<tokens.length;i++){
   const token=tokens[i];
   if(token.id || (token.text!=="%" && token.text!=="^"))continue;
@@ -219,7 +219,7 @@ export function rejectRetiredSourceOperators(sourceBytes,operatorProfile="legacy
   }
   const glyph=isDouble?"^^":token.text;
   throw Error("ATTO_REMOVED_OPERATOR: '"+glyph+
-    "' is not an AttoLang source operator at offset "+token.offset);
+    "' is not an AttoLang source operator at offset "+new TextEncoder().encode(raw.slice(0,token.offset)).byteLength);
  }
 }
 
