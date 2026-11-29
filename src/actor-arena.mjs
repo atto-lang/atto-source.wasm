@@ -414,7 +414,7 @@ export class ActorArena {
     const execution = trustedFreeze({});
     trustedApply(trustedMapSet, this.#stackExecutions, [execution, {
       memory, byteView: refreshPrivateMemoryView(memory),
-      top: 0, frames: [], suspension: null, suspendedTurn: null
+      top: 0, frames: privateList(), suspension: null, suspendedTurn: null
     }]);
     this.#activeStack = execution;
     return execution;
