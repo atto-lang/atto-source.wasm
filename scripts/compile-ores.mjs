@@ -21,6 +21,7 @@ import {assertCheckedOverflowIr} from "./checked-overflow-ir.mjs";
 import {publishAtomicRelease} from "./atomic-release.mjs";
 import {rejectUnsupportedActorThreadSource} from "../src/actor-max-threads-source-policy.mjs";
 import {rejectUnsupportedUnsafeSource} from "../src/unsafe-source-policy.mjs";
+import {rejectRawSourceControls} from "../src/raw-source-control-policy.mjs";
 const projectRoot=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
 const MAX_SOURCE_BYTES=1024*1024,MAX_COMPILER_BYTES=256*1024*1024,MAX_WASM_BYTES=16*1024*1024;
@@ -663,6 +664,8 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
  const sourceBytes=sourceSnapshot.bytes;
  // Never silently compile a partial graph, even with a real trusted LLVM binary.
  assertScalarSourceHasNoImports(sourceBytes);
+ // Preserve established diagnostics, then independently fence mutable-host-intrinsic bypasses before delegation.
+ rejectRawSourceControls(sourceBytes);
  const compilerSnapshot=await readBoundedRegularFile(
   compilerPath,MAX_COMPILER_BYTES,"compiler exceeds 256 MiB executable budget");
  if(compilerSnapshot.stat.dev!==compilerStat.dev||compilerSnapshot.stat.ino!==compilerStat.ino)
