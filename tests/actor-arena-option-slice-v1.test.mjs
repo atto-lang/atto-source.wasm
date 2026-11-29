@@ -68,6 +68,24 @@ test("scratch span expires at actor turn and cannot reappear on next turn", () =
   a.retire();
 });
 
+test("optional owned span survives backing retirement and empty results are independent", () => {
+  const arena = new ActorArena({actorId: 705, incarnation: 1});
+  const turn = arena.beginTurn();
+  const handle = arena.allocScratch(turn, 3);
+  arena.write(turn, handle, Uint8Array.of(7, 8, 9));
+  const retained = arena.tryReadBytes(turn, handle, 0, 3).value;
+  const emptyA = arena.tryReadBytes(turn, handle, 3, 0).value;
+  const emptyB = arena.tryReadBytes(turn, handle, 3, 0).value;
+  assert.notEqual(emptyA.buffer, emptyB.buffer);
+  arena.write(turn, handle, Uint8Array.of(1, 2, 3));
+  assert.deepEqual([...retained], [7, 8, 9]);
+  arena.endTurn(turn);
+  arena.retire();
+  assert.deepEqual([...retained], [7, 8, 9]);
+  assert.equal(emptyA.byteLength, 0);
+  assert.equal(emptyB.byteLength, 0);
+});
+
 test("late WebAssembly.Memory constructor override cannot replace actor backing pages", () => {
   // The arena module is already imported above. A plugin that mutates
   // WebAssembly.Memory afterwards must not affect newly created actors.
@@ -202,8 +220,10 @@ test("browser-ready actor runtime loads as standalone ESM without node: imports"
   const {readFile} = await import("node:fs/promises");
   const text = await readFile(new URL("../src/actor-arena.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(text, /(?:from\s*|import\s*)["']node:/);
-  const isolate = await import("data:text/javascript;base64," +
-    Buffer.from(text, "utf8").toString("base64"));
+  const helper = await readFile(new URL("../src/actor-frame-bytes.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(helper, /(?:from\s*|import\s*)["']node:/);
+  const dataUrl = source => "data:text/javascript;base64," + Buffer.from(source, "utf8").toString("base64");
+  const isolate = await import(dataUrl(text.replace('"./actor-frame-bytes.mjs"', JSON.stringify(dataUrl(helper)))));
   const arena = new isolate.ActorArena({actorId: 708, incarnation: 1});
   const turn = arena.beginTurn();
   const handle = arena.allocPersistent(turn, 2);
