@@ -97,3 +97,36 @@ test("Wasm host critical does not execute continuations while handing off", () =
   assert.equal(guestCalls, 1);
   gate.release(handed);
 });
+
+test("bounded FIFO refinement: every length-five trace over requests, cancellation and retirement",()=>{
+  const actions=["request","try","release-owner","cancel-first","retire"];
+  let traces=0;
+  function check(trace) {
+    const gate=new CriticalGate(); let owner=null, pending=[], retired=false;
+    for(const action of trace){
+      if(action==="request"){
+        if(retired){assert.throws(()=>gate.request(),/retired/);continue;}
+        const got=gate.request();
+        if(owner===null){assert.equal(got.admission,"ACQUIRED");owner=got.ticket;}
+        else {assert.equal(got.admission,"QUEUED");pending.push(got.ticket);}
+      }else if(action==="try"){
+        const ticket=gate.tryRequest();
+        if(retired||owner!==null)assert.equal(ticket,null);
+        else {assert.ok(ticket);owner=ticket;}
+      }else if(action==="release-owner"&&owner!==null){
+        const old=owner;owner=pending.shift()??null;
+        assert.equal(gate.release(old),owner);
+        assert.equal(gate.holds(old),false);
+      }else if(action==="cancel-first"&&pending.length){
+        assert.equal(gate.release(pending.shift()),null);
+      }else if(action==="retire"){gate.retire();owner=null;pending=[];retired=true;}
+      assert.equal(gate.retired,retired);
+      assert.equal(gate.waiting,pending.length);
+      if(owner!==null)assert.equal(gate.holds(owner),true);
+      for(const ticket of pending)assert.equal(gate.holds(ticket),false);
+    }
+    traces++;
+  }
+  function walk(t){if(t.length===5){check(t);return;}for(const a of actions)walk([...t,a]);}
+  walk([]);assert.equal(traces,3125);
+});
