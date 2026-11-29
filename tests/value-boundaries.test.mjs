@@ -22,8 +22,16 @@ assert.equal(Object.keys(legacyCases).filter(k => Object.hasOwn(sharedCases, k))
   'shared fixtures must not be overwritten by older local corpus');
 assert.equal(Object.keys(taskV2Cases).length, 10, 'CPU/GPU task v2 corpus must remain complete');
 assert.equal(new Set(Object.keys(taskV2Cases)).size, 10, 'no duplicate CPU/GPU task v2 case IDs');
-assert.equal(Object.keys(taskV2Cases).filter(k => Object.hasOwn(sharedCases, k) || Object.hasOwn(legacyCases, k)).length, 0,
-  'v2 task fixtures must have distinct stable IDs');
+const overlappingTaskIds = Object.keys(taskV2Cases).filter(k => Object.hasOwn(sharedCases, k) || Object.hasOwn(legacyCases, k));
+// Preserve exact shared manifest IDs and bytes; namespace v2 execution IDs.
+// A reused source ID is permitted only when the canonical bytes agree.
+assert.deepEqual(overlappingTaskIds, ['gpu-cpu-gpu-nested']);
+for (const k of overlappingTaskIds) {
+  if (Object.hasOwn(sharedCases, k)) assert.equal(taskV2Cases[k], sharedCases[k]);
+  if (Object.hasOwn(legacyCases, k)) assert.equal(taskV2Cases[k], legacyCases[k]);
+}
+const namespacedTaskV2Cases = Object.fromEntries(Object.entries(taskV2Cases).map(([k,v]) => ['task-v2-' + k,v]));
+assert.equal(Object.keys(namespacedTaskV2Cases).filter(k => Object.hasOwn(sharedCases,k) || Object.hasOwn(legacyCases,k)).length,0);
 for (const [name, source] of Object.entries(taskV2Cases)) {
   assert.match(source, /^pub fnc main\(\):(?:int|void)\{/,
     name + ': exact-source v2 fixture required');
@@ -42,7 +50,7 @@ assert.equal(Object.keys(borrowTaskCases).length, 6);
 for (const source of Object.values(borrowTaskCases))
   assert.match(source, /task[\s\S]*\{[\s\S]*rt borrow/, 'must exercise a captured borrow inside Task');
 
-const cases = {...legacyCases, ...sharedCases, ...taskV2Cases, ...borrowTaskCases};
+const cases = {...legacyCases, ...sharedCases, ...namespacedTaskV2Cases, ...borrowTaskCases};
 test('real source value boundaries reject before publishing a Wasm artifact', {
   // A baseline unit suite can omit the optional installed native compiler;
   // a real-parity CI job must opt in and cannot silently skip when missing.
