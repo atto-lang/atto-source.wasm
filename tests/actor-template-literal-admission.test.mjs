@@ -18,7 +18,7 @@ test('actor preflight treats ordinary backtick templates as quoted, consistent w
 
 test('unterminated backtick source literal fails closed and outer operators remain forbidden',()=>{
   for(const source of ['val s = `producer pipe! consumer;', 'val s = `stop! worker;'])
-    assert.throws(()=>rejectUnsupportedActorPipeSource(bytes(source)),/unterminated source literal/,source);
+    assert.throws(()=>rejectUnsupportedActorPipeSource(bytes(source)),/unterminated (?:source|template) literal/,source);
   for(const source of [
     'val s = `pipe!`; val g = producer pipe! consumer;',
     'val s = `rpipe!`; val g = producer rpipe consumer;',
