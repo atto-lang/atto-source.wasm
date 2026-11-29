@@ -309,6 +309,38 @@ export function rejectUnsupportedTupleV2Source(sourceBytes){
  * it does NOT recognize a valid layout or replace the compiler/typechecker.
  * There is no ordinary Array<T>, actor shard or scalar fallback for these.
  */
+// No socket imports or lease ABI exist in the scalar Wasm bridge.
+export function rejectUnsupportedSharedTcpPoolSource(sourceBytes) {
+ const tokens=tupleV2Tokens(sourceBytes);
+ for(let i=0;i+3<tokens.length;i++){
+  const receiver=tokens[i],dot=tokens[i+1],name=tokens[i+2],call=tokens[i+3];
+  if(!receiver.id || dot.text!=="." || !name.id || call.text!=="(")continue;
+  if((receiver.text==="tcp"&&name.text==="pool") ||
+     (receiver.text==="pool"&&["acquire_async","open_stream_async"].includes(name.text)) ||
+     (receiver.text==="lease"&&name.text==="exchange_async")){
+   const text=rejectBidirectionalSourceControls(sourceBytes);
+   const byteOffset=new TextEncoder().encode(text.slice(0,receiver.offset)).length;
+   throw Error("wasm guest TCP shared-pool lowering unsupported at byte "+byteOffset);
+  }
+ }
+}
+
+// No nominal graph identity, configured model, or model-run ABI exists in this scalar profile.
+export function rejectUnsupportedModelSource(sourceBytes){
+ const tokens=tupleV2Tokens(sourceBytes);
+ const modifiers=new Set(["pub","private","internal","external","abstract","shared","untrusted","serial"]);
+ for(let i=0;i<tokens.length;i++){
+  if(!(tokens[i].id&&tokens[i].text==="define"))continue;
+  let cursor=i+1;
+  while(tokens[cursor]?.id&&modifiers.has(tokens[cursor].text))cursor++;
+  if(tokens[cursor]?.id&&tokens[cursor].text==="model"){
+   const text=rejectBidirectionalSourceControls(sourceBytes);
+   const byteOffset=new TextEncoder().encode(text.slice(0,tokens[cursor].offset)).length;
+   throw Error("MODEL_LOWERING_UNSUPPORTED: wasm32 requires verified nominal ModelGraph ABI at byte "+byteOffset);
+  }
+ }
+}
+
 export function rejectUnsupportedInvertedLayoutSource(sourceBytes){
  const tokens=tupleV2Tokens(sourceBytes);
  const is=(i,text)=>tokens[i]?.id===true&&tokens[i].text===text;
@@ -692,8 +724,10 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
  // does not own the requested aggregate ABI yet.
  rejectUnsupportedDurableM0Source(sourceBytes);
  rejectUnsupportedStateContainerVirtualActorSource(sourceBytes);
+ rejectUnsupportedModelSource(sourceBytes);
  rejectUnsupportedTupleV2Source(sourceBytes);
  rejectUnsupportedStructuralPatternSource(sourceBytes);
+ rejectUnsupportedSharedTcpPoolSource(sourceBytes);
  rejectUnsupportedInvertedLayoutSource(sourceBytes);
  rejectMutexResourceClassSource(sourceBytes);
  rejectUnsupportedHeapContainerSource(sourceBytes);
