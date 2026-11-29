@@ -10,6 +10,14 @@ import {confirmWorkerTermination} from "./worker-termination-confirmation.mjs";
 const MAX_ACTIVE_GUEST_WORKERS = 4;
 let activeGuestWorkers = 0;
 
+// Unconfirmed physical retirement is not an ordinary guest failure.
+export class GuestWorkerRetirementUnconfirmed extends Error {
+  constructor(cause) {
+    super("guest worker termination failed: " + String(cause?.message || cause), {cause});
+    this.name = "GuestWorkerRetirementUnconfirmed";
+  }
+}
+
 /**
  * Run a zero-import ()->i64 guest in a disposable worker.
  * Full Wasm parsing, validation and compilation occur INSIDE the worker, so
@@ -85,10 +93,11 @@ export async function runIsolatedCoreGuest(input, options = {}) {
           return;
         }
         Promise.resolve().then(() => confirmWorkerTermination(worker, () => {
+          if (worker.threadId !== -1) throw new Error("physical worker exit not confirmed");
           workerMayBeRunning = false;
         })).then(
           () => error ? reject(error) : resolve(payload),
-          e => reject(new Error("guest worker termination failed: " + String(e?.message || e)))
+          e => reject(new GuestWorkerRetirementUnconfirmed(e))
         );
       };
       try {

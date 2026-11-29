@@ -1,4 +1,4 @@
-import {runIsolatedCoreGuest} from "./isolated-runner.mjs";
+import {runIsolatedCoreGuest, GuestWorkerRetirementUnconfirmed} from "./isolated-runner.mjs";
 
 // Host-only tenant admission around the existing disposable-worker runner.
 // Node/V8 Worker threads are not OS process security boundaries.
@@ -53,12 +53,21 @@ export class OresVM {
       throw new Error("isolate worker quota exceeded");
     s.active++;
     this.#activeWorkers++;
+    let retirementUnconfirmed = false;
     try {
       return await runIsolatedCoreGuest(wasmBytes, options);
+    } catch (error) {
+      if (error instanceof GuestWorkerRetirementUnconfirmed) {
+        retirementUnconfirmed = true;
+        // Preserve identity and both credits until process recovery.
+        s.phase = "quiescing";
+      }
+      throw error;
     } finally {
-      // The underlying worker runner resolves/rejects only after termination.
-      s.active--;
-      this.#activeWorkers--;
+      if (!retirementUnconfirmed) {
+        s.active--;
+        this.#activeWorkers--;
+      }
     }
   }
 
