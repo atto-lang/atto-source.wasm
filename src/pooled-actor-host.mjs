@@ -118,7 +118,7 @@ export class PooledWasmActors {
       try {
         carrier.worker.postMessage({kind: op.kind, id: actor.id,
           incarnation: actor.incarnation, ticket: op.ticket,
-          ...(op.kind === 'init' ? {bytes: op.bytes} : {}),
+          ...(op.kind === 'init' ? {bytes: op.bytes, checkedRecursionV1:actor.checkedRecursionV1} : {}),
           ...(op.kind === 'send' ? {value: op.value} : {})});
       } catch (error) {void this.#retireCarrier(carrier, error);}
       return;
@@ -143,7 +143,8 @@ export class PooledWasmActors {
       // trap after worker-local guest/managed-frame cleanup. Arbitrary traps,
       // engine stack exhaustion, timeouts and cleanup failures stay fatal to
       // the entire carrier. A malformed actor-fault receipt is never success.
-      if (op.kind !== 'send' || message.code !== 'WASM_UNREACHABLE_V1' ||
+      const acceptedFault=message.code==='WASM_UNREACHABLE_V1'||(actor.checkedRecursionV1&&message.code==='STACK_BUDGET_EXHAUSTED_V1');
+      if (op.kind !== 'send' || !acceptedFault ||
           message.result !== null ||
           !message.frame || message.frame.schemaVersion !== 1 ||
           message.frame.frameBytes !== 16 ||
@@ -157,7 +158,7 @@ export class PooledWasmActors {
       carrier.active = null;
       actor.phase = 'retired';
       this.#actors.delete(actor.id);
-      const error = Error('WASM actor isolated fault: WASM_UNREACHABLE_V1');
+      const error = Error('WASM actor isolated fault: '+message.code);
       for (const pending of actor.pending) pending.reject(error);
       actor.pending.clear();
       actor.queue.length = 0;
@@ -281,7 +282,8 @@ export class PooledWasmActors {
 
   async spawn(bytes, options = {}) {
     rejectElasticOptions(options);
-    const {expectedSha256, trusted = false} = options;
+    const {expectedSha256, trusted = false, checkedRecursionV1 = false} = options;
+    if(typeof checkedRecursionV1!=='boolean') throw TypeError('invalid checked recursion ABI selector');
     if (this.#closed) throw Error('actor pool retired');
     // Do not place untrusted or noncooperating code alongside other actors.
     if (trusted !== true) throw Error('pooled WASM actors require trusted guest admission');
@@ -301,7 +303,9 @@ export class PooledWasmActors {
     if (admitted.memoryCount !== 1 || !admitted.hasMemoryMaximum ||
         admitted.memoryInitial !== 2 || admitted.memoryMaximum !== 2)
       throw Error('actor requires private fixed two-page memory');
-    assertScalarActorAbi(admitted.bytes);
+    const preflightModule=new WebAssembly.Module(admitted.bytes);
+    if(WebAssembly.Module.imports(preflightModule).length)throw Error('pooled actor imports denied before carrier assignment');
+    assertScalarActorAbi(admitted.bytes,{checkedRecursionV1});
     const live = this.#carriers.filter(c => !c.dead);
     if (!live.length) throw Error('no live actor carriers');
     // Starting, stopping and unconfirmed actors still occupy a carrier.
@@ -312,7 +316,7 @@ export class PooledWasmActors {
     if (!carrier) throw Error('no isolated actor carrier available');
     const id = ++this.#nextId;
     const incarnation = randomBytes(16).toString('hex');
-    const actor = {id, incarnation, carrier, phase: 'starting', queue: [],
+    const actor = {id, incarnation, carrier, checkedRecursionV1, phase: 'starting', queue: [],
       pending: new Set(), outstanding: 0, queued: false, stopPromise: null};
     this.#actors.set(id, actor);
     await this.#enqueue(actor, 'init', {bytes: snapshot});

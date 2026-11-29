@@ -7,6 +7,7 @@ import {spawnSync} from "node:child_process";
 import {readFileSync, mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {inspectWasmBytes} from "../scripts/inspect-core-memory.mjs";
 import {runIsolatedCoreGuest} from "../src/isolated-runner.mjs";
 
 const cases = [
@@ -29,7 +30,7 @@ const cases = [
   ["mod(pow(-2,3),5)", "((-2 * -2 * -2) % 5) + 5", 2n]
 ];
 
-test("real Clang wasm32 signed64 ABI edge cases execute in disposable worker", async () => {
+test("real Clang signed64 arithmetic; strict Worker either admits table-free binary or denies linker table", async () => {
   const folder = mkdtempSync(join(tmpdir(), "ores-wasm-signed64-"));
   try {
     for (const [name, expression, expected] of cases) {
@@ -54,6 +55,15 @@ test("real Clang wasm32 signed64 ABI edge cases execute in disposable worker", a
       assert.deepEqual(WebAssembly.Module.exports(module).map(item =>
         [item.name, item.kind]), [["memory", "memory"], ["main", "function"]],
         name + ": strict scalar exports");
+      // Compiler/linker versions may emit an otherwise unused table. The strict
+      // production profile must deny it; a trusted C reference is not admitted guest evidence.
+      try { inspectWasmBytes(bytes,{maxModuleBytes:16*1024*1024,maxMemoryPages:2}); }
+      catch (error) {
+        assert.match(error.message,/table section is not yet admitted/);
+        await assert.rejects(runIsolatedCoreGuest(bytes,{entry:"main",maxMemoryPages:2,timeoutMs:10000}),/table section is not yet admitted/);
+        assert.equal(new WebAssembly.Instance(module,{}).exports.main(),expected,name+": trusted reference only");
+        continue;
+      }
       const result = await runIsolatedCoreGuest(bytes, {
         entry: "main", maxMemoryPages: 2, timeoutMs: 10000
       });
