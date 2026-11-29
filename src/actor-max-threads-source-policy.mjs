@@ -144,14 +144,16 @@ export function rejectUnsupportedActorThreadSource(snapshot) {
       }
     }
     // These nominal declaration families require separate CONTROL, actor
-    // activation or nominal tag ABI. Do not mistake contextual identifiers
+    // activation. Ordinary enum declarations remain compiler-owned; only
+    // the reserved MaxActorThreads enum is denied by this actor policy.
+    // Do not mistake contextual identifiers
     // or ordinary scalar calls for declarations.
     if(tokens[i]==="define") {
       let j=i+1;
       while(j<tokens.length && supervisorModifiers.has(tokens[j]))j++;
       const kind=tokens[j], next=tokens[j+1];
       const unsupported=kind==="proxy"&&next==="actor"?"proxy actor":
-        ["grain","scheduler","mailman","protocol","service","enum"].includes(kind)?kind:null;
+        ["grain","scheduler","mailman","protocol","service"].includes(kind)?kind:null;
       if(unsupported)throw Error("WASM DECL_KIND_UNSUPPORTED: "+unsupported+" requires verified nominal identity/ownership lowering");
     }
     // The Java frontend also accepts bare "actor A1 as ... end",
