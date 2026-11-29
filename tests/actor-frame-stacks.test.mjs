@@ -475,3 +475,79 @@ test("bounded two-execution transition refinement", () => {
   assert.equal(accepted, 59);
   assert.equal(denied, 143);
 });
+
+
+// Bounded history refinement: the state-only model above quotients away
+// ticket identities. Retain every issued ticket and turn across repeated
+// suspensions, terminal dispositions and actor incarnation reuse.
+test("frame authority history remains fenced across repeated suspension epochs", () => {
+  for (const disposition of ["finish", "cancel", "retire-pinned"]) {
+    const a = arena(2301), foreign = arena(2301);
+    const foreignTurn = foreign.beginTurn();
+    let turn = a.beginTurn();
+    const execution = a.startStack(turn), frame = a.pushStackFrame(turn, execution, 4);
+    const history = [], turns = [];
+    const target = new Uint8Array(4);
+    for (let epoch = 0; epoch < 4; epoch++) {
+      const value = Uint8Array.of(42, epoch, 7, 9);
+      a.writeStackFrame(turn, execution, frame, value);
+      const ticket = a.suspendStack(turn, execution);
+      assert.ok(!history.includes(ticket), "each suspension must issue fresh authority");
+      assert.throws(() => a.resumeStack(turn, ticket), /requires a new physical turn/);
+      for (const old of history)
+        assert.throws(() => a.resumeStack(turn, old), /foreign, stale or consumed/);
+      for (const oldTurn of turns)
+        assert.throws(() => a.resumeStack(oldTurn, ticket), /actor turn authority required/);
+      assert.throws(() => foreign.resumeStack(foreignTurn, ticket), /foreign, stale or consumed/);
+      assert.equal(a.stackExecutionCount, 1);
+      assert.equal(a.stackBytesInUse, 4);
+      history.push(ticket);
+      turns.push(turn);
+      a.endTurn(turn);
+      turn = a.beginTurn();
+      assert.throws(() => a.resumeStack(turns.at(-1), ticket), /actor turn authority required/);
+      assert.equal(a.resumeStack(turn, ticket), execution);
+      a.readStackFrameInto(turn, execution, frame, target);
+      assert.deepEqual(target, value);
+    }
+    if (disposition === "finish") {
+      a.popStackFrame(turn, execution, frame);
+      a.finishStack(turn, execution);
+    } else if (disposition === "cancel") {
+      history.push(a.suspendStack(turn, execution));
+      a.cancelStack(turn, execution);
+    } else {
+      const pin = a.pinLifetime(turn);
+      history.push(a.suspendStack(turn, execution));
+      a.endTurn(turn);
+      a.retire();
+      assert.throws(() => a.beginTurn(), /retired/);
+      assert.equal(a.stackBytesInUse, 4);
+      a.releaseLifetimePin(pin);
+      a.releaseLifetimePin(pin);
+      turn = null;
+    }
+    if (turn !== null) {
+      for (const old of history)
+        assert.throws(() => a.resumeStack(turn, old), /foreign, stale or consumed/);
+      a.endTurn(turn);
+      a.retire();
+    }
+    assert.equal(a.stackExecutionCount, 0);
+    assert.equal(a.stackBytesInUse, 0);
+    foreign.endTurn(foreignTurn);
+    foreign.retire();
+    const next = arena(2301, 2), fresh = next.beginTurn();
+    for (const old of history)
+      assert.throws(() => next.resumeStack(fresh, old), /foreign, stale or consumed/);
+    assert.throws(() => next.cancelStack(fresh, execution), /foreign or stale/);
+    const nextExecution = next.startStack(fresh);
+    const nextFrame = next.pushStackFrame(fresh, nextExecution, 4);
+    next.readStackFrameInto(fresh, nextExecution, nextFrame, target);
+    assert.deepEqual(target, new Uint8Array(4));
+    next.cancelStack(fresh, nextExecution);
+    next.endTurn(fresh);
+    next.retire();
+    assert.equal(next.stackBytesInUse, 0);
+  }
+});
