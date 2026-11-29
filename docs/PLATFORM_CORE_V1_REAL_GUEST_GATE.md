@@ -23,9 +23,12 @@ The strict `ORESLANG_PLATFORM_CORE_V1_REQUIRED=1` gate requires the compiler,
 verifies its actual binary SHA-256, compiles **unmodified canonical Oreslang
 source bytes**, uses the Wasm bridge's checked compiler snapshot and target
 admission, requires zero host imports and an exported `main: () -> i64`,
-then observes all seven full-width i64 results via an actual Wasm guest.
-Four negatives must fail compilation without publishing a module; the fifth
-(`reject-overflow.ores`) must compile then trap without a wrapped result.
+then observes all seven original full-width i64 results via an actual Wasm guest.
+The historical `reject-xor-operator.ores` is retained byte-for-byte, but under
+the current canonical integer-XOR profile it must execute to 6. Three other
+negatives must fail compilation without publishing a module; the overflow
+fixture must compile then trap without a wrapped result.
+The historical v1 manifest is immutable and not a current XOR specification.
 The exact negative error classification and stage should be corroborated
 against Java/LLVM/Rust backend logs; an incidental compiler crash is NOT
 equivalent to an intentional source diagnostic.

@@ -82,7 +82,8 @@ async function guest(compiler,path,t){
  const dir=await mkdtemp(join(tmpdir(),"ores-platform-core-wasm-"));
  t.after(()=>rm(dir,{recursive:true,force:true}));
  const output=join(dir,"case.wasm");
- await compileOresToWasm({compiler,source:path,output,compilerSha256:PIN});
+ await compileOresToWasm({compiler,source:path,output,compilerSha256:PIN,
+  ...(path.endsWith("/reject-xor-operator.ores")?{operatorProfile:"canonical-i64-v5"}:{})});
  const bytes=await readFile(output);
  const module=new WebAssembly.Module(bytes);
  assert.deepEqual(WebAssembly.Module.imports(module),[],
@@ -119,9 +120,16 @@ for(const [index,name] of POS.entries()){
  });
 }
 for(const name of NEG){
- test("real LLVM-to-Wasm canonical guest negative: "+name,async t=>{
+ test("real LLVM-to-Wasm historical corpus case: "+name,async t=>{
   const compiler=await requireRunner(t);if(!compiler)return;
   const {path}=await fixture(name);
+  // Historical v1 marked integer ^ removed; current canonical integer XOR is valid.
+  // Preserve the shared fixture and its manifest bytes but apply current semantics.
+  if(name==="reject-xor-operator.ores"){
+   const main=await guest(compiler,path,t);
+   assert.equal(main(),6n,"current integer XOR must execute as 5 xor 3");
+   return;
+  }
   if(name==="reject-overflow.ores"){
    const main=await guest(compiler,path,t);
    assert.throws(()=>main(),WebAssembly.RuntimeError,
