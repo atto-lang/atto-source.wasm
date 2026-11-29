@@ -2,6 +2,7 @@ import {Worker} from "node:worker_threads";
 import {createHash} from "node:crypto";
 import {snapshotGuestBytes} from "./snapshot-guest-bytes.mjs";
 import {validateCoreOptions} from "./validate-core-options.mjs";
+import {admitSharedReactorOptions} from "./shared-reactor-policy.mjs";
 import {confirmWorkerTermination} from "./worker-termination-confirmation.mjs";
 
 // Module-local admission quota. A service with multiple Node processes must
@@ -21,8 +22,10 @@ export async function runIsolatedCoreGuest(input, options = {}) {
   // Preserve the newer namespace lifecycle and physical worker restrictions.
   const clean = validateCoreOptions(options, [
     "expectedSha256", "entry", "maxMemoryPages", "maxModuleBytes",
-    "timeoutMs", "namespaceBindings", "threadPolicy"
+    "timeoutMs", "namespaceBindings", "threadPolicy",
+    "schedulerMode", "schedulerWorkers", "schedulerWorkersMax"
   ]);
+  admitSharedReactorOptions(clean);
   const expectedSha256 = clean.expectedSha256;
   const entry = clean.entry === undefined ? "main" : clean.entry;
   const maxMemoryPages = clean.maxMemoryPages === undefined ? 2 : clean.maxMemoryPages;
