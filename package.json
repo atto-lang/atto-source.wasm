@@ -25,6 +25,7 @@
     "test:byte-buffer-guest-v1": "node --test tests/byte-buffer-guest-v1-real.test.mjs",
     "test:named-recursive-browser": "node scripts/named-recursive-browser-proof.mjs",
     "test:formal-orders": "ORESLANG_FORMAL_ORDER_PARITY_REQUIRED=1 node --test tests/optional-formal-order-pinned-wasm.test.mjs",
-    "test:ownership-bang-wasm32": "ATTO_WASM_OWNERSHIP_BANG_REQUIRED=1 node --test tests/ownership-bang-wasm32-guest.test.mjs"
+    "test:ownership-bang-wasm32": "ATTO_WASM_OWNERSHIP_BANG_REQUIRED=1 node --test tests/ownership-bang-wasm32-guest.test.mjs",
+    "test:platform-core-v1-guest": "ORESLANG_PLATFORM_CORE_V1_REQUIRED=1 node --test tests/platform-core-v1-source-guest.test.mjs"
   }
 }
