@@ -27,6 +27,8 @@
     "test:formal-orders": "ORESLANG_FORMAL_ORDER_PARITY_REQUIRED=1 node --test tests/optional-formal-order-pinned-wasm.test.mjs",
     "test:ownership-bang-wasm32": "ATTO_WASM_OWNERSHIP_BANG_REQUIRED=1 node --test tests/ownership-bang-wasm32-guest.test.mjs",
     "test:platform-core-v1-guest": "ORESLANG_PLATFORM_CORE_V1_REQUIRED=1 node --test tests/platform-core-v1-source-guest.test.mjs",
-    "test:static-dispatch-wasm32": "ATTO_WASM_STATIC_AOT_REQUIRED=1 node --test tests/static-dispatch-llvm-wasm32-aot.test.mjs"
+    "test:static-dispatch-wasm32": "ATTO_WASM_STATIC_AOT_REQUIRED=1 node --test tests/static-dispatch-llvm-wasm32-aot.test.mjs",
+    "test:real-tenant-vm": "node scripts/verify-real-tenant-vm-actors.mjs",
+    "test:real-negative-frontend": "ATTO_NATIVE_NEGATIVE_REQUIRED=1 node --test tests/native-frontend-negative-evidence.test.mjs"
   }
 }

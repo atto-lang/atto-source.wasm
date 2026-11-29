@@ -29,6 +29,8 @@ export function compileAdmittedCoreGuest(input, options = {}) {
   asyncGeneratorFrames = 0,
   suspendingCriticalBodies = false,
   hardRealtime = false,
+  websocketMode = "disabled",
+  liveviewUpdates = false,
   namespaceBindings = null,
   threadPolicy = null,
   // Stage-0 WASM does not implement VM-owned physical TCP pooling.
@@ -68,6 +70,10 @@ export function compileAdmittedCoreGuest(input, options = {}) {
     throw new TypeError("E_CRITICAL_SUSPENSION: suspension in critical bodies is forbidden");
   if (hardRealtime !== false)
     throw new TypeError("WASM hard-real-time scheduling is unsupported");
+  if (websocketMode !== "disabled")
+    throw new TypeError("WASM guest WebSocket client/server transport unsupported");
+  if (liveviewUpdates !== false)
+    throw new TypeError("WASM LiveView session/update actors unsupported");
   // Do not allow a misspelled/forward-compat TCP capability switch to be
   // silently ignored. No guest sockets, pinned readonly slabs, or immutable shared-slab imports, or
   // transport lease ABI exist in this scalar-only profile.
