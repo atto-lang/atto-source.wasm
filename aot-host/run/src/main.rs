@@ -1,6 +1,7 @@
 #[path="../../profile.rs"] mod profile;
 #[path="../../io.rs"] mod io;
 mod tenant_isolation;
+mod tenant_fuel;
 mod durable_lock_queues;
 // Native Rust reference oracle only; no runtime Wasm host imports or guest ABI.
 #[cfg(test)] mod inverted_columns;
