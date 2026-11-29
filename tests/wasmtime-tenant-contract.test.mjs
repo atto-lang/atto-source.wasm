@@ -43,9 +43,26 @@ test("all post-admission execution errors reach Store retirement", () => {
   assert.ok(start >= 0 && end > start);
   const invoke = tenant.slice(start, end);
   assert.match(invoke, /let outcome = \(\|\| -> Result<i64, Failure> \{/);
-  assert.match(invoke, /tenant\.store\.set_fuel\(fuel\)\?;/);
-  assert.match(invoke, /\.get_typed_func::<\(\), i64>/);
-  assert.match(invoke, /Ok\(main\.call\(&mut tenant\.store, \(\)\)\?\)/);
+  const begin = invoke.indexOf("let outcome =");
+  const finish = invoke.indexOf("})();", begin);
+  const retirement = invoke.indexOf("if outcome.is_err()", finish);
+  assert.ok(begin >= 0 && finish > begin && retirement > finish);
+  const checked = invoke.slice(begin, finish);
+  const stages = [
+    /let granted = admitted_call_fuel\(tenant\.remaining_fuel, fuel\)\?;/,
+    /tenant\.store\.set_fuel\(granted\)\?;/,
+    /\.get_typed_func::<\(\), i64>\(&mut tenant\.store, "main"\)\?;/,
+    /let output = main\.call\(&mut tenant\.store, \(\)\)\?;/,
+    /let unused = tenant\.store\.get_fuel\(\)\?;/,
+    /debit_used_fuel\(&mut tenant\.remaining_fuel, granted, unused\)\?;/,
+    /Ok\(output\)/
+  ];
+  let prior = -1;
+  for (const stage of stages) {
+    const position = checked.search(stage);
+    assert.ok(position > prior, "missing or misordered fallible step: " + stage);
+    prior = position;
+  }
   assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\)/);
   assert.ok(invoke.indexOf("let outcome =") < invoke.indexOf("if outcome.is_err()"));
   assert.match(invoke, /\n        outcome\n/);
