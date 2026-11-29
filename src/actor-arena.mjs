@@ -1,4 +1,3 @@
-import {types} from "node:util";
 import {copyPrivateBytes, copyPrivateBytesInto, refreshPrivateMemoryView} from "./actor-frame-bytes.mjs";
 
 // Host-only experimental actor-owned region. NOT attached to a guest module.
@@ -41,8 +40,20 @@ const trustedMapSize = Object.getOwnPropertyDescriptor(Map.prototype, "size").ge
 const trustedWeakMapGet = WeakMap.prototype.get;
 const trustedWeakMapSet = WeakMap.prototype.set;
 const trustedWeakMapDelete = WeakMap.prototype.delete;
-const trustedIsUint8Array = types.isUint8Array;
-const trustedIsSharedArrayBuffer = types.isSharedArrayBuffer;
+// Native internal-slot checks work across realms without Node-specific modules.
+const nativeTypedArrayTag = Object.getOwnPropertyDescriptor(typedArrayProto, Symbol.toStringTag).get;
+const nativeArrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
+const trustedIsUint8Array = value => {
+  try { return trustedApply(nativeTypedArrayTag, value, []) === "Uint8Array"; }
+  catch { return false; }
+};
+const trustedIsSharedArrayBuffer = value => {
+  try { trustedApply(nativeArrayBufferByteLength, value, []); return false; }
+  catch { return true; }
+};
+const trustedObjectIs = Object.is;
+const trustedBigInt = BigInt;
+const trustedNumber = Number;
 const trustedMemoryBuffer = Object.getOwnPropertyDescriptor(
   WebAssembly.Memory.prototype, "buffer").get;
 const ownedBytes = memory => new trustedBytes(trustedApply(trustedMemoryBuffer, memory, []));
@@ -53,8 +64,8 @@ const scrub = (bytes, start = 0, end = trustedApply(nativeByteLength, bytes, [])
 const NO_RANGE = Object.freeze({kind: "None"});
 function strictIndex(value, label) {
   if (typeof value === "bigint") return value;
-  if (typeof value === "number" && Number.isSafeInteger(value) &&
-      !Object.is(value, -0)) return BigInt(value);
+  if (typeof value === "number" && trustedSafeInteger(value) &&
+      !trustedObjectIs(value, -0)) return trustedBigInt(value);
   throw new TypeError(label + " requires an exact integer");
 }
 
@@ -329,10 +340,10 @@ export class ActorArena {
     const {offset, length} = this.#slot(turn, handle);
     const i = strictIndex(start, "slice start");
     const n = strictIndex(count, "slice length");
-    if (i < 0n || n < 0n || i > BigInt(length) ||
-        n > BigInt(length) - i) return NO_RANGE;
-    const lower = offset + Number(i);
-    const countBytes = Number(n);
+    if (i < 0n || n < 0n || i > trustedBigInt(length) ||
+        n > trustedBigInt(length) - i) return NO_RANGE;
+    const lower = offset + trustedNumber(i);
+    const countBytes = trustedNumber(n);
     // The frame copy helper deliberately rejects zero-length copies; the
     // optional span API instead admits an empty owned result at a valid bound.
     const value = countBytes === 0
