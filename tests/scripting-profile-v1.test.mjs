@@ -1,0 +1,135 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createScriptHost, prepareScript, ScriptError } from '../src/scripting-profile-v1.mjs';
+
+// ---- minimal Wasm binary assembler for test modules ----
+const uleb = (n) => { const o = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; o.push(b); } while (n); return o; };
+const vec = (items) => [...uleb(items.length), ...items.flat()];
+const name = (s) => vec([...new TextEncoder().encode(s)].map((b) => [b]));
+const sec = (id, payload) => [id, ...uleb(payload.length), ...payload];
+const I64 = 0x7e;
+const fn = (params, results) => [0x60, ...vec(params.map((p) => [p])), ...vec(results.map((r) => [r]))];
+const body = (locals, code) => { const b = [...vec(locals), ...code, 0x0b]; return [...uleb(b.length), ...b]; };
+function module({ types = [], imports = [], funcs = [], memory = null, exports = [], start = null, codes = [] }) {
+  return new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...(types.length ? sec(1, vec(types)) : []),
+    ...(imports.length ? sec(2, vec(imports.map(([m, f, t]) => [...name(m), ...name(f), 0x00, ...uleb(t)]))) : []),
+    ...(funcs.length ? sec(3, vec(funcs.map((t) => uleb(t)))) : []),
+    ...(memory ? sec(5, vec([memory])) : []),
+    ...(exports.length ? sec(7, vec(exports.map(([n, i]) => [...name(n), 0x00, ...uleb(i)]))) : []),
+    ...(start !== null ? sec(8, uleb(start)) : []),
+    ...(codes.length ? sec(10, vec(codes)) : []),
+  ]);
+}
+
+// sum(n) = n + (n-1) + ... + 1 via a loop
+const SUM = module({
+  types: [fn([I64], [I64])], funcs: [0], exports: [['sum', 0]],
+  codes: [body([[1, I64]], [
+    0x03, 0x40,
+    0x20, 1, 0x20, 0, 0x7c, 0x21, 1,
+    0x20, 0, 0x42, 1, 0x7d, 0x22, 0, 0x42, 0, 0x52, 0x0d, 0,
+    0x0b,
+    0x20, 1,
+  ])],
+});
+const SPIN = module({ types: [fn([], [])], funcs: [0], exports: [['spin', 0]], codes: [body([], [0x03, 0x40, 0x0c, 0, 0x0b])] });
+const RECURSE = module({ types: [fn([I64], [I64])], funcs: [0], exports: [['down', 0]], codes: [body([], [0x20, 0, 0x10, 0])] });
+const TRAP = module({ types: [fn([], [])], funcs: [0], exports: [['boom', 0]], codes: [body([], [0x00])] });
+// get(x) + 1 via the granted capability, logging the input first
+const HOSTED = module({
+  types: [fn([I64], [I64]), fn([I64], [])],
+  imports: [['atto_host', 'get', 0], ['atto_host', 'log', 1]],
+  funcs: [0], exports: [['bump', 2]],
+  codes: [body([], [0x20, 0, 0x10, 1, 0x20, 0, 0x10, 0, 0x42, 1, 0x7c])],
+});
+
+const code = async (fn) => { try { await fn(); } catch (e) { return e instanceof ScriptError ? e.code : `other:${e}`; } return 'no-error'; };
+
+test('instrumented scripts compute correctly and report deterministic fuel', async () => {
+  const script = await createScriptHost().load(SUM);
+  assert.deepEqual(script.exports, ['sum']);
+  const r = script.call('sum', [10n]);
+  assert.equal(r.value, 55n);
+  assert.equal(r.fuelUsed, 11n, '1 function entry + 10 loop headers');
+  assert.deepEqual(script.call('sum', [10n]), r, 'same input, same fuel');
+  assert.equal(script.call('sum', [1000n]).fuelUsed, 1001n);
+});
+
+test('infinite loops and unbounded recursion exhaust fuel instead of hanging', async () => {
+  const host = createScriptHost();
+  const spin = await host.load(SPIN);
+  assert.equal(await code(() => spin.call('spin', [], { fuel: 100000n })), 'E_SCRIPT_FUEL');
+  const down = await host.load(RECURSE);
+  assert.equal(await code(() => down.call('down', [1n], { fuel: 500n })), 'E_SCRIPT_FUEL');
+  assert.equal(await code(() => down.call('down', [1n], { fuel: 10n ** 12n })), 'E_SCRIPT_STACK');
+  // The instance stays usable after a fuel trap.
+  const sum = await host.load(SUM);
+  assert.equal(await code(() => sum.call('sum', [100n], { fuel: 50n })), 'E_SCRIPT_FUEL');
+  assert.equal(sum.call('sum', [3n]).value, 6n);
+});
+
+test('granted capabilities are the only door to the host', async () => {
+  const log = [];
+  const host = createScriptHost({
+    grants: {
+      get: { params: ['i64'], results: ['i64'], fn: (k) => k * 100n },
+      log: { params: ['i64'], results: [], fn: (v) => { log.push(v); } },
+    },
+  });
+  const script = await host.load(HOSTED);
+  assert.equal(script.call('bump', [7n]).value, 701n);
+  assert.deepEqual(log, [7n]);
+
+  const badReturn = createScriptHost({
+    grants: { get: { params: ['i64'], results: ['i64'], fn: () => 2n ** 70n }, log: { params: ['i64'], results: [], fn() {} } },
+  });
+  const s2 = await badReturn.load(HOSTED);
+  assert.equal(await code(() => s2.call('bump', [1n])), 'E_SCRIPT_HOST');
+});
+
+test('capability manifest rejects ungranted, foreign and mistyped imports before instantiation', async () => {
+  const only = (grants) => () => prepareScript(HOSTED, { grants });
+  const log = { params: ['i64'], results: [], fn() {} };
+  assert.equal(await code(only({ log })), 'E_SCRIPT_CAPABILITY');
+  assert.equal(await code(only({ get: { params: ['i64'], results: [], fn() {} }, log })), 'E_SCRIPT_CAPABILITY');
+  const wasi = module({ types: [fn([I64], [])], imports: [['wasi_snapshot_preview1', 'fd_write', 0]] });
+  assert.equal(await code(() => prepareScript(wasi, { grants: { fd_write: { params: ['i64'], results: [], fn() {} } } })), 'E_SCRIPT_CAPABILITY');
+  const memImport = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...sec(2, vec([[...name('atto_host'), ...name('mem'), 0x02, 0x00, 0x01]]))]);
+  assert.equal(await code(() => prepareScript(memImport)), 'E_SCRIPT_CAPABILITY');
+});
+
+test('memory limits, start functions and out-of-profile opcodes fail closed', async () => {
+  const mem = (m) => module({ types: [fn([], [])], funcs: [0], memory: m, codes: [body([], [])] });
+  assert.equal(await code(() => prepareScript(mem([0x00, 1]))), 'E_SCRIPT_MEMORY', 'no maximum');
+  assert.equal(await code(() => prepareScript(mem([0x01, 1, 64]), { maxMemoryPages: 16 })), 'E_SCRIPT_MEMORY');
+  assert.equal(await code(() => prepareScript(mem([0x03, 1, 2]))), 'E_SCRIPT_MEMORY', 'shared');
+  assert.ok(prepareScript(mem([0x01, 1, 16])).bytes.length > 0);
+  const withStart = module({ types: [fn([], [])], funcs: [0], start: 0, codes: [body([], [])] });
+  assert.equal(await code(() => prepareScript(withStart)), 'E_SCRIPT_UNSUPPORTED');
+  const simd = module({ types: [fn([], [])], funcs: [0], codes: [body([], [0xfd, 0x0c, ...new Array(16).fill(0), 0x1a])] });
+  assert.equal(await code(() => prepareScript(simd)), 'E_SCRIPT_UNSUPPORTED_OPCODE');
+  const tailCall = module({ types: [fn([], [])], funcs: [0], codes: [body([], [0x12, 0])] });
+  assert.equal(await code(() => prepareScript(tailCall)), 'E_SCRIPT_UNSUPPORTED_OPCODE');
+  assert.equal(await code(() => prepareScript(new Uint8Array([1, 2, 3]))), 'E_SCRIPT_MALFORMED');
+});
+
+test('traps are contained and reported, exports are restricted to i64 functions', async () => {
+  const host = createScriptHost();
+  const boom = await host.load(TRAP);
+  assert.deepEqual(boom.exports, ['boom']);
+  assert.equal(await code(() => boom.call('boom')), 'E_SCRIPT_TRAP');
+  assert.equal(await code(() => boom.call('missing')), 'E_SCRIPT_EXPORT');
+  const f32 = module({ types: [fn([0x7d], [])], funcs: [0], exports: [['f', 0]], codes: [body([], [])] });
+  assert.deepEqual((await host.load(f32)).exports, []);
+});
+
+test('instrumentation preserves the rest of the module and reserves the fuel export', async () => {
+  const p = prepareScript(SUM);
+  assert.ok(WebAssembly.validate(p.bytes));
+  const exports = WebAssembly.Module.exports(new WebAssembly.Module(p.bytes)).map((e) => `${e.name}:${e.kind}`);
+  assert.deepEqual(exports.sort(), ['__atto_fuel:global', 'sum:function']);
+  const clash = module({ types: [fn([], [])], funcs: [0], exports: [['__atto_fuel', 0]], codes: [body([], [])] });
+  assert.equal(await code(() => prepareScript(clash)), 'E_SCRIPT_MALFORMED');
+});
