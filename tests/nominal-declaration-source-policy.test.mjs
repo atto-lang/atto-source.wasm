@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {rejectUnsupportedActorThreadSource} from "../src/actor-max-threads-source-policy.mjs";
-import {compileOresToWasm} from "../scripts/compile-ores.mjs";
+import {compileOresToWasm,rejectUnsupportedModelSource,rejectUnsupportedStateContainerVirtualActorSource} from "../scripts/compile-ores.mjs";
 import {mkdtemp, writeFile, stat, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -15,8 +15,9 @@ test("Wasm rejects unsupported nominal state, grain and CONTROL declarations",()
   for (const kind of prefixes) {
     for (const spelling of ["define "+kind, "define pub "+kind]) {
       const src=spelling+" Demo as\nend\n";
-      assert.throws(()=>rejectUnsupportedActorThreadSource(bytes(src)),
-        /WASM DECL_KIND_UNSUPPORTED/,src);
+      const gate=kind==="state container"?rejectUnsupportedStateContainerVirtualActorSource:kind==="model"?rejectUnsupportedModelSource:rejectUnsupportedActorThreadSource;
+      assert.throws(()=>gate(bytes(src)),
+        /WASM DECL_KIND_UNSUPPORTED|STATE_CONTAINER_BACKEND_UNSUPPORTED|MODEL_LOWERING_UNSUPPORTED|source supervisor unsupported/,src);
     }
   }
 });
@@ -56,10 +57,10 @@ test("Wasm ordinary scalar input and contextual identifier names remain accepted
   ]) assert.doesNotThrow(()=>rejectUnsupportedActorThreadSource(bytes(src)));
 });
 test("Wasm cannot confuse comments, malformed UTF8 and state-container declarations",()=>{
-  assert.throws(()=>rejectUnsupportedActorThreadSource(bytes("define /* gap */ state container K as end")),
-    /WASM DECL_KIND_UNSUPPORTED/);
-  assert.throws(()=>rejectUnsupportedActorThreadSource(bytes("define state container X extends Object as end")),
-    /WASM DECL_KIND_UNSUPPORTED/);
+  assert.throws(()=>rejectUnsupportedStateContainerVirtualActorSource(bytes("define /* gap */ state container K as end")),
+    /STATE_CONTAINER_BACKEND_UNSUPPORTED/);
+  assert.throws(()=>rejectUnsupportedStateContainerVirtualActorSource(bytes("define state container X extends Object as end")),
+    /STATE_CONTAINER_BACKEND_UNSUPPORTED/);
   assert.throws(()=>rejectUnsupportedActorThreadSource(new Uint8Array([0xff])),/encoded|valid/i);
 });
 
@@ -81,7 +82,7 @@ test("Wasm bridge never executes compiler or publishes artifact for unlowered de
     ]){
       await writeFile(source,kind+"\n");
       await assert.rejects(compileOresToWasm({compiler,source,output}),
-        /WASM DECL_KIND_UNSUPPORTED|source actor execution unsupported/,kind);
+        /WASM DECL_KIND_UNSUPPORTED|source actor execution unsupported|STATE_CONTAINER_BACKEND_UNSUPPORTED|MODEL_LOWERING_UNSUPPORTED|source supervisor unsupported/,kind);
       await assert.rejects(stat(invoked),/ENOENT/,
         "compiler executable was started before source admission");
       await assert.rejects(stat(output),/ENOENT/,
