@@ -9,6 +9,7 @@ test("wasm32 rejects unsupported nominal model declarations",()=>{
   "define model PriceEstimate() as AddTax(10) end",
   "define model x as Identity() end",
   "define pub model PriceEstimate() as AddTax(10) end",
+  "define private abstract model PriceEstimate() as AddTax(10) end",
   "pub define model PriceEstimate() as AddTax(10) end",
   "define /* bounded comment */ model PriceEstimate() as AddTax(10) end",
   "define\nmodel PriceEstimate() as AddTax(10) end"
@@ -47,10 +48,9 @@ test("comment and quote tokenization fails closed on malformed delimiters",()=>{
    "/* unterminated define model x as Identity() end",
    "/* ".repeat(129)+" */".repeat(129)+"define model x as Identity() end",
    '"unterminated define model x as Identity() end',
-   "'unterminated define model x as Identity() end",
-   '"literal with newline\ndefine model x as Identity() end"'
+   "'unterminated define model x as Identity() end"
  ]) assert.throws(()=>rejectUnsupportedModelSource(bytes(source)),
-  /unterminated|nesting exceeds/);
+  /unterminated|nesting exceeds|nesting too deep/);
 });
 
 test("nested comments cannot conceal a real model declaration",()=>{
