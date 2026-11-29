@@ -126,3 +126,67 @@ test("actor admission ignores mutated freeze, integer and kind intrinsics", () =
   arena.releaseLifetimePin(pin);
   assert.equal(arena.pendingLifetimePins, 0);
 });
+
+test("full-page reuse ignores array species and retains neighbor and stale-handle fences", () => {
+  const a = new ActorArena({actorId: 937, incarnation: 1});
+  const t = a.beginTurn();
+  const left = a.allocPersistent(t, 16384);
+  const mid = a.allocPersistent(t, 32768);
+  const right = a.allocPersistent(t, 16384);
+  a.write(t, mid, new Uint8Array(32768).fill(7));
+  assert.throws(() => a.allocPersistent(t, 1), /quota exhausted/);
+  a.dropPersistent(t, left); a.dropPersistent(t, right);
+  const desc = Object.getOwnPropertyDescriptor(Array.prototype, "constructor");
+  let l, r;
+  try {
+    Object.defineProperty(Array.prototype, "constructor", {
+      configurable: true, get() { throw Error("array species must not run"); }
+    });
+    l = a.allocPersistent(t, 16384);
+    r = a.allocPersistent(t, 16384);
+    a.dropPersistent(t, l); a.dropPersistent(t, r);
+  } finally { Object.defineProperty(Array.prototype, "constructor", desc); }
+  assert.equal(a.read(t, mid).every(x => x === 7), true);
+  assert.throws(() => a.read(t, left), /foreign or stale/);
+  assert.throws(() => a.read(t, l), /foreign or stale/);
+  a.dropPersistent(t, mid);
+  const all = a.allocPersistent(t, 65536);
+  assert.equal(a.read(t, all).every(x => x === 0), true);
+  const scratch = a.allocScratch(t, 65536);
+  assert.throws(() => a.allocScratch(t, 1), /quota exhausted/);
+  a.endTurn(t);
+  const next = a.beginTurn();
+  assert.throws(() => a.read(next, scratch), /foreign or stale/);
+  assert.equal(a.read(next, a.allocScratch(next, 65536)).every(x => x === 0), true);
+  a.dropPersistent(next, all); a.endTurn(next); a.retire();
+});
+
+test("managed frame metadata is privately owned across push, pop and reuse", () => {
+  const arena = new ActorArena({actorId: 938, incarnation: 1});
+  const turn = arena.beginTurn(), execution = arena.startStack(turn);
+  const desc = Object.getOwnPropertyDescriptor(Array.prototype, "0");
+  let first, second, observed, reused, calls = 0;
+  try {
+    Object.defineProperty(Array.prototype, "0", {configurable: true,
+      set() { calls++; throw Error("inherited frame metadata setter"); }});
+    first = arena.pushStackFrame(turn, execution, 4);
+    arena.writeStackFrame(turn, execution, first, Uint8Array.of(1,2,3,4));
+    arena.popStackFrame(turn, execution, first);
+    second = arena.pushStackFrame(turn, execution, 4);
+    observed = arena.readStackFrame(turn, execution, second);
+    arena.popStackFrame(turn, execution, second);
+  } finally {
+    if (desc) Object.defineProperty(Array.prototype, "0", desc);
+    else delete Array.prototype["0"];
+  }
+  assert.equal(calls, 0);
+  assert.deepEqual([...observed], [0,0,0,0]);
+  reused = arena.pushStackFrame(turn, execution, 4);
+  assert.throws(() => arena.readStackFrame(turn, execution, first), /foreign, stale or non-top/);
+  assert.throws(() => arena.readStackFrame(turn, execution, second), /foreign, stale or non-top/);
+  arena.popStackFrame(turn, execution, reused);
+  arena.finishStack(turn, execution);
+  assert.equal(arena.stackBytesInUse, 0);
+  arena.endTurn(turn);
+  arena.retire();
+});
