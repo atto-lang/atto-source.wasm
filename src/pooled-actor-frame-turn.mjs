@@ -19,13 +19,16 @@ export function withManagedActorTurn(arena, invoke, {input = 0n, resultType = "v
   if (resultType !== "void" && resultType !== "i64")
     throw new TypeError("unsupported managed actor result ABI");
   boundedI64(input, "managed actor turn input");
-
   // No asynchronous carrier closure may extend an admitted turn; suspension
   // requires an explicit compiler/runtime continuation ABI (not yet lowered).
   const turn = arena.beginTurn();
   let execution = null;
   let finished = false;
   try {
+    // The synchronous ABI has no continuation protocol. Do not resume or
+    // silently coexist with a previously suspended execution.
+    if (arena.stackExecutionCount !== 0 || arena.stackBytesInUse !== 0)
+      throw new Error("managed actor turn requires no prior live logical execution");
     execution = arena.startStack(turn);
     const frame = arena.pushStackFrame(turn, execution, FRAME_BYTES);
     const record = new Uint8Array(FRAME_BYTES);
@@ -64,4 +67,15 @@ export function withManagedActorTurn(arena, invoke, {input = 0n, resultType = "v
     if (!finished && execution !== null) arena.cancelStack(turn, execution);
     arena.endTurn(turn);
   }
+}
+
+// Structured-clone Worker ACKs must carry a closed host bookkeeping receipt.
+// This proves neither compiler-lowered guest frames nor actor-local trap isolation.
+export function validManagedFrameReceipt(frame, retired) {
+  return frame !== null && typeof frame === "object" && !Array.isArray(frame) &&
+    Object.keys(frame).length === 5 &&
+    ["schemaVersion","frameBytes","activeExecutions","frameBytesInUse","retired"].every(k => Object.hasOwn(frame,k)) &&
+    frame.schemaVersion === 1 && frame.frameBytes === FRAME_BYTES &&
+    frame.activeExecutions === 0 && frame.frameBytesInUse === 0 &&
+    typeof retired === "boolean" && frame.retired === retired;
 }

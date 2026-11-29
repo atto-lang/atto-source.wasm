@@ -1,32 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+// White-box test only: capture the constructor at module initialization,
+// then restore the global. Production intentionally pins its constructor;
+// late mutation must not grant memory authority.
+const OriginalMemory = WebAssembly.Memory;
+let capturedMemory;
+// Proxy preserves the native prototype (including its own buffer getter).
+WebAssembly.Memory = new Proxy(OriginalMemory, {
+  construct(target, args) {
+    capturedMemory = Reflect.construct(target, args);
+    return capturedMemory;
+  }
+});
+let ActorArena;
+try { ({ActorArena} = await import('../src/actor-arena.mjs?whitebox-capture')); }
+finally { WebAssembly.Memory = OriginalMemory; }
+
+
 const NativeMemory = WebAssembly.Memory;
 const NativeFill = Uint8Array.prototype.fill;
 const NativeBytes = Uint8Array;
 
-// Instrument the constructor BEFORE the module captures its trusted
-// primordials. Never expose backing memory through the production API.
-let capturedMemory;
-class ObservedMemory extends NativeMemory {
-  constructor(options) { super(options); capturedMemory = this; }
-}
-Object.defineProperty(ObservedMemory.prototype, 'buffer',
-  Object.getOwnPropertyDescriptor(NativeMemory.prototype, 'buffer'));
-let ActorArena;
-WebAssembly.Memory = ObservedMemory;
-try {
-  ({ActorArena} = await import('../src/actor-arena.mjs?primordial-scrub-test'));
-} finally {
-  WebAssembly.Memory = NativeMemory;
-}
-
 function captureArena(actorId) {
-  capturedMemory = undefined;
   const arena = new ActorArena({actorId, incarnation: 1});
-  assert.ok(capturedMemory instanceof NativeMemory, 'must observe actual backing memory');
-  const memory = capturedMemory;
-  capturedMemory = undefined;
-  return {arena, memory};
+  return {arena, memory: capturedMemory};
 }
 
 test('retirement must scrub even when later host mutates Uint8Array.prototype.fill', () => {

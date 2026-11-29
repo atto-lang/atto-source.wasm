@@ -1,3 +1,4 @@
+import {assertNativeRemovedPercent} from '../scripts/assert-native-percent-denial.mjs';
 import {cleanupRealCompilerWorkspace} from '../scripts/cleanup-real-compiler.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,20 +29,6 @@ test('canonical removed-% fixture SHA and source-only verdicts (NOT Wasm executi
     assert.equal(gitBlob(bytes),sha,id);
     assert.equal(expr.includes('%'),id!=='multiply-positive',id);
   }
-});
-
-// Both compiler revisions reject the same removed operator. Do not accept
-// generic parser, bridge, or toolchain failures as evidence of this denial.
-const removedPercentDiagnostic = /noncanonical '%' source operator|'%' is reserved and is not AttoLang source syntax; use Integer\.rem\(a, b\) or Integer\.mod\(a, b\)/;
-test('removed-percent diagnostic recognizes only the specific language denial',()=>{
-  for(const message of [
-    "noncanonical '%' source operator",
-    "'%' is reserved and is not AttoLang source syntax; use Integer.rem(a, b) or Integer.mod(a, b) at byte 33"
-  ]) assert.match(message,removedPercentDiagnostic);
-  for(const message of [
-    "native public module wrapper is not supported in the i64 subset",
-    "compiler not found","invalid WebAssembly artifact","unexpected '%' token"
-  ]) assert.doesNotMatch(message,removedPercentDiagnostic);
 });
 
 const compiler=process.env.ORESLANG_LLVM_COMPILER;
@@ -76,13 +63,14 @@ test('actual LLVM -> wasm32 source rejects legacy % and executes unchanged multi
         assert.equal(actual.value,42n);
         assert.equal(actual.admission.hostCapabilities,0);
       }else{
+        await assertNativeRemovedPercent({compiler:resolve(compiler),compilerSha256,source:input,work:dir});
         await assert.rejects(
           ()=>compileOresToWasm({
             compiler:resolve(compiler),compilerSha256,source:input,output,
             environment:'browser',publication:'atomic'
           }),
-          removedPercentDiagnostic,
-          id+' must be rejected by the real compiler for the RIGHT reason'
+          e=>/^ATTO_REMOVED_OPERATOR: '%' is not an AttoLang source operator at offset [0-9]+$/.test(e.message),
+          id+' must be rejected by the bridge independently of native denial'
         );
         await assert.rejects(()=>readFile(output),{code:'ENOENT'},
           id+' published a Wasm artifact after source rejection');
