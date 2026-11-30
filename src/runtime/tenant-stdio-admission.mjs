@@ -12,6 +12,14 @@ export class TenantStdioAdmission {
     this.#channel=new BufferedStdioHost(sink,maxRecords,maxBytes,maxWaiters,maxPendingBytes);
     this.#limit=maxWaiters;
   }
+  // Trusted scheduler fast path, no ticket or Promise on success.
+  // Callers still authenticate the live execution in their scheduler registry.
+  // null means temporary pressure; use admit() for owned parking.
+  tryAdmitImmediate(execution,generation,text) {
+    if(!valid(execution)||!valid(generation))return STALE;
+    if(this.#sealed)return Object.freeze({ok:false,code:'CLOSED'});
+    return this.#channel.tryAdmitImmediate(text);
+  }
   // All retained tickets (including completed but unconsumed) share the
   // bound. The token's object identity prevents cross-descriptor replay.
   admit(execution,generation,text) {
