@@ -41,3 +41,24 @@ test('signed i64 boundaries and deterministic sample',()=>{
   function next(){s=BigInt.asUintN(64,s*6364136223846793005n+1442695040888963407n);return BigInt.asIntN(64,s);}
   for(let i=0;i<4096;i++)check(next(),next());
 });
+
+test('stratified full-width sign and parity combinations',()=>{
+  let state=0x9e3779b97f4a7c15n;
+  function next(){
+    state=BigInt.asUintN(64,state^(state<<13n));
+    state^=state>>7n;
+    state=BigInt.asUintN(64,state^(state<<17n));
+    return state;
+  }
+  function operand(negative,odd){
+    return BigInt.asIntN(64,(next()&0x7ffffffffffffffen)|(negative?1n<<63n:0n)|BigInt(odd));
+  }
+  for(const sa of [false,true])for(const sb of [false,true])
+    for(const pa of [0,1])for(const pb of [0,1])
+      for(let i=0;i<256;i++){
+        const a=operand(sa,pa),b=operand(sb,pb);
+        assert.equal(a<0n,sa);assert.equal(b<0n,sb);
+        assert.equal(a&1n,BigInt(pa));assert.equal(b&1n,BigInt(pb));
+        check(a,b);
+      }
+});
