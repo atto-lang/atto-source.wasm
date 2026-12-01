@@ -22,6 +22,30 @@ function rejectElasticOptions(options) {
       throw new TypeError('WASM elastic actor scheduling unsupported: ' + key);
   }
 }
+// Runtime selection is pool-scoped and fixed before any Worker starts.
+// This profile supports only per-carrier FIFO and actor round-robin. It does
+// not implement global FIFO across carriers, deadlines, or virtual clocks.
+const SCHEDULER_UNSUPPORTED = Object.freeze([
+  'scheduler_mode','scheduler-mode','clockMode','clock_mode','clock-mode',
+  'schedulerThreads','scheduler_threads','scheduler-threads',
+  'schedulerQuantum','scheduler_quantum','scheduler-quantum',
+  'schedulerQueueBound','scheduler_queue_bound','scheduler-queue-bound',
+  'schedulerSeed','scheduler_seed','scheduler-seed','timeScale','time_scale','time-scale',
+  'deadlineMiss','deadline_miss','deadline-miss','schedulerBacklog','scheduler_backlog',
+  'scheduler-backlog','schedulerMaxCatchUp','scheduler_max_catch_up','scheduler-max-catch-up'
+]);
+function schedulerMode(options, spawn = false) {
+  for (const key of SCHEDULER_UNSUPPORTED)
+    if (Object.prototype.hasOwnProperty.call(options, key))
+      throw new TypeError('WASM scheduler option unsupported: ' + key);
+  if (!Object.prototype.hasOwnProperty.call(options, 'schedulerMode')) return 'round-robin';
+  if (spawn) throw new TypeError('WASM scheduler mode is pool-scoped');
+  switch (options.schedulerMode) {
+    case '0': case 'auto': case '2': case 'round-robin': return 'round-robin';
+    case '1': case 'fifo': return 'fifo';
+    default: throw new TypeError('WASM scheduler mode unsupported');
+  }
+}
 const bounded = (n, min, max, name) => {
   if (!Number.isSafeInteger(n) || n < min || n > max) throw new RangeError('invalid ' + name);
   return n;
@@ -37,6 +61,7 @@ export class PooledWasmActors {
   #actors = new Map();
   #nextId = 0;
   #nextTicket = 0;
+  #isolatedGuestFaults = 0;
   #closed = false;
   #shutdownPromise = null;
   #maxActors;
@@ -44,10 +69,12 @@ export class PooledWasmActors {
   #timeoutMs;
   #isolation;
   #threadPolicy;
+  #schedulerMode;
 
   constructor(options = {}) {
     // Admit only implemented host options BEFORE starting any OS Worker.
     rejectElasticOptions(options);
+    this.#schedulerMode = schedulerMode(options);
     const {workers = 2, maxActors = 256, mailboxCapacity = 16, timeoutMs = 2000,
       isolation = 'shared', threadPolicy = null} = options;
     // Every admitted actor owns private, import-free, non-shared linear memory.
@@ -80,9 +107,11 @@ export class PooledWasmActors {
   }
   get isolation() {return this.#isolation;}
   get threadPolicy() {return this.#threadPolicy;}
+  get schedulerMode() {return this.#schedulerMode;}
   get workerCount() {return this.#carriers.length;}
   get actorCount() {return this.#actors.size;}
   get activeWorkerCount() {return this.#carriers.filter(c => !c.dead).length;}
+  get isolatedGuestFaultCount() {return this.#isolatedGuestFaults;}
 
   #enqueue(actor, kind, extra = {}) {
     if (this.#closed || actor.phase === 'retired')
@@ -104,11 +133,22 @@ export class PooledWasmActors {
   #pump(carrier) {
     if (this.#closed || carrier.dead || carrier.active) return;
     while (carrier.ready.length) {
-      const actor = carrier.ready.shift();
+      // FIFO orders eligible actor-head operations by admission ticket within
+      // this carrier. Scan is bounded by the configured actor capacity.
+      let index = 0;
+      if (this.#schedulerMode === 'fifo') {
+        let earliest = Infinity;
+        for (let i = 0; i < carrier.ready.length; i++) {
+          const ticket = carrier.ready[i].queue[0]?.ticket;
+          if (ticket !== undefined && ticket < earliest) { earliest = ticket; index = i; }
+        }
+      }
+      const actor = index === 0 ? carrier.ready.shift() : carrier.ready.splice(index, 1)[0];
       actor.queued = false;
       if (!actor.queue.length) continue;
       const op = actor.queue.shift();
-      // Requeue a busy sender BEHIND other actors: actor-level round robin.
+      // Requeue a busy sender behind other actors; FIFO mode instead ranks
+      // eligible queue heads by admission ticket.
       this.#markReady(actor);
       carrier.active = {actor, op};
       carrier.timer = setTimeout(() => void this.#retireCarrier(carrier, Error('actor execution deadline exceeded')),
@@ -116,7 +156,7 @@ export class PooledWasmActors {
       try {
         carrier.worker.postMessage({kind: op.kind, id: actor.id,
           incarnation: actor.incarnation, ticket: op.ticket,
-          ...(op.kind === 'init' ? {bytes: op.bytes} : {}),
+          ...(op.kind === 'init' ? {bytes: op.bytes, checkedRecursionV1:actor.checkedRecursionV1} : {}),
           ...(op.kind === 'send' ? {value: op.value} : {})});
       } catch (error) {void this.#retireCarrier(carrier, error);}
       return;
@@ -128,7 +168,7 @@ export class PooledWasmActors {
     if (this.#closed || carrier.dead) return;
     const active = carrier.active;
     if (!active || !message ||
-        !['ack', 'fatal'].includes(message.kind) ||
+        !['ack', 'fatal', 'actor_fault'].includes(message.kind) ||
         message.ticket !== active.op.ticket ||
         message.id !== active.actor.id ||
         message.incarnation !== active.actor.incarnation)
@@ -136,6 +176,38 @@ export class PooledWasmActors {
     if (message.kind === 'fatal')
       return void this.#retireCarrier(carrier, Error('WASM actor trap: ' + String(message.reason).slice(0, 200)));
     const {actor, op} = active;
+    if (message.kind === 'actor_fault') {
+      // Narrowly scoped to a proven synchronous, zero-import Wasm unreachable
+      // trap after worker-local guest/managed-frame cleanup. Arbitrary traps,
+      // engine stack exhaustion, timeouts and cleanup failures stay fatal to
+      // the entire carrier. A malformed actor-fault receipt is never success.
+      const acceptedFault=message.code==='WASM_UNREACHABLE_V1'||(actor.checkedRecursionV1&&message.code==='STACK_BUDGET_EXHAUSTED_V1');
+      if (op.kind !== 'send' || !acceptedFault ||
+          message.result !== null ||
+          !message.frame || message.frame.schemaVersion !== 1 ||
+          message.frame.frameBytes !== 16 ||
+          message.frame.activeExecutions !== 0 ||
+          message.frame.frameBytesInUse !== 0 ||
+          message.frame.retired !== true)
+        return void this.#retireCarrier(carrier,
+          Error('invalid actor-local fault retirement receipt'));
+      clearTimeout(carrier.timer);
+      carrier.timer = null;
+      carrier.active = null;
+      actor.phase = 'retired';
+      this.#actors.delete(actor.id);
+      const error = Error('WASM actor isolated fault: '+message.code);
+      for (const pending of actor.pending) pending.reject(error);
+      actor.pending.clear();
+      actor.queue.length = 0;
+      actor.outstanding = 0;
+      actor.queued = false;
+      ++this.#isolatedGuestFaults;
+      // All other actors on the healthy Worker retain their own instances,
+      // memories and queues. In-flight messages for the dead actor are denied.
+      this.#pump(carrier);
+      return;
+    }
     if ((op.kind === 'send' && (typeof message.result !== 'bigint' ||
           message.result < I64_MIN || message.result > I64_MAX)) ||
         (op.kind !== 'send' && message.result !== null))
@@ -248,7 +320,9 @@ export class PooledWasmActors {
 
   async spawn(bytes, options = {}) {
     rejectElasticOptions(options);
-    const {expectedSha256, trusted = false} = options;
+    schedulerMode(options, true);
+    const {expectedSha256, trusted = false, checkedRecursionV1 = false} = options;
+    if(typeof checkedRecursionV1!=='boolean') throw TypeError('invalid checked recursion ABI selector');
     if (this.#closed) throw Error('actor pool retired');
     // Do not place untrusted or noncooperating code alongside other actors.
     if (trusted !== true) throw Error('pooled WASM actors require trusted guest admission');
@@ -268,7 +342,9 @@ export class PooledWasmActors {
     if (admitted.memoryCount !== 1 || !admitted.hasMemoryMaximum ||
         admitted.memoryInitial !== 2 || admitted.memoryMaximum !== 2)
       throw Error('actor requires private fixed two-page memory');
-    assertScalarActorAbi(admitted.bytes);
+    const preflightModule=new WebAssembly.Module(admitted.bytes);
+    if(WebAssembly.Module.imports(preflightModule).length)throw Error('pooled actor imports denied before carrier assignment');
+    assertScalarActorAbi(admitted.bytes,{checkedRecursionV1});
     const live = this.#carriers.filter(c => !c.dead);
     if (!live.length) throw Error('no live actor carriers');
     // Starting, stopping and unconfirmed actors still occupy a carrier.
@@ -279,7 +355,7 @@ export class PooledWasmActors {
     if (!carrier) throw Error('no isolated actor carrier available');
     const id = ++this.#nextId;
     const incarnation = randomBytes(16).toString('hex');
-    const actor = {id, incarnation, carrier, phase: 'starting', queue: [],
+    const actor = {id, incarnation, carrier, checkedRecursionV1, phase: 'starting', queue: [],
       pending: new Set(), outstanding: 0, queued: false, stopPromise: null};
     this.#actors.set(id, actor);
     await this.#enqueue(actor, 'init', {bytes: snapshot});

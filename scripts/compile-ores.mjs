@@ -1,10 +1,15 @@
+import {lexicalTokensForPreflight} from "./atto-template-preflight-tokens.mjs";
 /**
  * Experimental, explicit end-to-end bridge:
  * native AttoLang/legacy source (.atto/.ores -> LLVM IR) -> clang wasm32 -> Wasm module.
  * There is no fallback or mock compiler; caller must pass a real binary.
  */
 import {spawnSync} from "node:child_process";
-import {types} from "node:util";
+import {types, TextEncoder as NativeTextEncoder} from "node:util";
+const applySource=Reflect.apply, sourceSlice=String.prototype.slice, sourceIndexOf=String.prototype.indexOf, sourceIncludes=Array.prototype.includes, sourceSetHas=Set.prototype.has;
+const sourceEncoder=new NativeTextEncoder(), sourceEncode=NativeTextEncoder.prototype.encode;
+const sourceByteOffset=(text,index)=>applySource(sourceEncode,sourceEncoder,[applySource(sourceSlice,text,[0,index])]).length;
+const sourceBrands={isProxy:types.isProxy,isSharedArrayBuffer:types.isSharedArrayBuffer,isTypedArray:types.isTypedArray,isDataView:types.isDataView,isArrayBuffer:types.isArrayBuffer};
 import {snapshotGuestBytes} from "../src/snapshot-guest-bytes.mjs";
 import {rejectBidirectionalSourceControls} from "./source-bidi-admission.mjs";
 import {scalarAt,isSourceNameStart,sourceNameEnd} from "../src/source-unicode-identifiers.mjs";
@@ -31,54 +36,8 @@ const MAX_SOURCE_BYTES=1024*1024,MAX_COMPILER_BYTES=256*1024*1024,MAX_WASM_BYTES
 // scalar Wasm with incomplete source provenance. This is an admission scanner,
 // not a substitute for parsing or linking modules.
 export function assertScalarSourceHasNoImports(bytes){
- rejectSourceTerminalControls(bytes);
- const source=rejectBidirectionalSourceControls(bytes);
- // A NUL byte is invalid source, even if a downstream scalar compiler
- // chooses to truncate or ignore it before resolving the source graph.
- if(source.includes("\0"))throw Error("NUL byte in Oreslang source");
- let i=0;
- while(i<source.length){
-  const ch=source[i],next=source[i+1];
-  if(ch==="/"&&next==="/"){
-   // A CR-only line ending is still a new source line. Otherwise an import
-   // after \\r could be hidden from this pre-publication admission check.
-   i+=2;
-   while(i<source.length&&!["\r","\n","\u0085","\u2028","\u2029"].includes(source[i]))i++;
-   continue;
-  }
-  if(ch==="/"&&next==="*"){
-   // The Java and LLVM source lexers admit nested comments. Keep this
-   // preflight aligned instead of treating the first inner */ as the end.
-   i+=2;let depth=1;
-   while(i<source.length&&depth>0){
-    if(source[i]==="/"&&source[i+1]==="*"){
-     if(++depth>128)throw Error("Oreslang block comment nesting limit exceeded");
-     i+=2;continue;
-    }
-    if(source[i]==="*"&&source[i+1]==="/"){depth--;i+=2;continue;}
-    i++;
-   }
-   if(depth!==0)throw Error("unterminated Oreslang block comment");
-   continue;
-  }
-  if(ch==='"'||ch==="'"||ch==="`"){
-   const quote=ch;i++;let closed=false;
-   while(i<source.length){
-    if(source[i]==="\\"){i+=2;continue}
-    if(source[i]===quote){i++;closed=true;break}
-    i++;
-   }
-   if(!closed)throw Error("unterminated Oreslang string or character literal");
-   continue;
-  }
-  if(isSourceNameStart(scalarAt(source,i))){
-   const begin=i;
-   i=sourceNameEnd(source,i);
-   if(source.slice(begin,i)==="import")
-    throw Error("source imports require verified complete Wasm module graph");
-   continue;
-  }
-  i++;
+ for(const token of tupleV2Tokens(bytes)){
+  if(token.id&&token.text==="import")throw Error("source imports require verified complete Wasm module graph");
  }
 }
 
@@ -97,19 +56,19 @@ const sourceArrayBufferLength = intrinsicGetter(ArrayBuffer.prototype, "byteLeng
 // .byteLength property from a Uint8Array/DataView subclass or a Proxy.
 // Shared backing is rejected: another worker could change source during scanning.
 function physicalSourceByteLength(input) {
- if(input == null || types.isProxy(input) || types.isSharedArrayBuffer(input))
+ if(input == null || sourceBrands.isProxy(input) || sourceBrands.isSharedArrayBuffer(input))
   throw new TypeError("WASM source preflight requires nonshared byte input");
- if(types.isTypedArray(input)) {
-  if(types.isSharedArrayBuffer(sourceTypedBuffer(input)))
+ if(sourceBrands.isTypedArray(input)) {
+  if(sourceBrands.isSharedArrayBuffer(sourceTypedBuffer(input)))
    throw new TypeError("WASM source preflight forbids shared backing");
   return sourceTypedLength(input);
  }
- if(types.isDataView(input)) {
-  if(types.isSharedArrayBuffer(sourceDataViewBuffer(input)))
+ if(sourceBrands.isDataView(input)) {
+  if(sourceBrands.isSharedArrayBuffer(sourceDataViewBuffer(input)))
    throw new TypeError("WASM source preflight forbids shared backing");
   return sourceDataViewLength(input);
  }
- if(types.isArrayBuffer(input)) return sourceArrayBufferLength(input);
+ if(sourceBrands.isArrayBuffer(input)) return sourceArrayBufferLength(input);
  throw new TypeError("WASM source preflight requires byte input");
 }
 
@@ -136,55 +95,12 @@ function tupleV2Tokens(sourceBytes){
  // Unicode decoding alone does not reject raw NUL. Check before any tokenizer
  // can erase a comment or quoted literal, and prior to compiler invocation or
  // staging. The byte budget above bounds this conversion and its allocation.
- const nul=text.indexOf("\0");
+ const nul=applySource(sourceIndexOf,text,["\0"]);
  if(nul!==-1) {
-  const offset=new TextEncoder().encode(text.slice(0,nul)).byteLength;
+  const offset=sourceByteOffset(text,nul);
   throw Error("WASM source preflight contains NUL byte at byte offset "+offset);
  }
- const tokens=[];
- const MAX_SOURCE_TOKENS=100_000;
- const pushToken=token=>{
-  if(tokens.length>=MAX_SOURCE_TOKENS)
-   throw new RangeError("WASM source preflight token budget exceeded");
-  tokens.push(token);
- };
- for(let i=0;i<text.length;){
-  const c=text[i];
-  // U+0085 (NEL) is AttoLang whitespace and a //-comment boundary, but
-  // JavaScript /\\s/ excludes it. Treat it consistently or unsupported
-  // declarations can be split into punctuation tokens and evade preflight.
-  if(/\s/.test(c)||c==="\u0085"){i++;continue}
-  if(c==="/"&&text[i+1]==="/"){
-   i+=2;while(i<text.length&&!["\n","\r","\u0085","\u2028","\u2029"].includes(text[i]))i++;continue;
-  }
-  if(c==="/"&&text[i+1]==="*"){
-   const start=i;i+=2;let depth=1;
-   while(i<text.length&&depth){
-    if(text[i]==="/"&&text[i+1]==="*"){if(++depth>128)throw Error("block comment nesting too deep at byte "+start);i+=2}
-    else if(text[i]==="*"&&text[i+1]==="/"){depth--;i+=2}
-    else i++;
-   }
-   if(depth)throw Error("unterminated block comment at byte "+start);
-   continue;
-  }
-  if(c==="\""||c==="'"){
-   const quote=c;const start=i++;let escaped=false,closed=false;
-   while(i<text.length){
-    const q=text[i++];
-    if(escaped){escaped=false;continue}
-    if(q==="\\"){escaped=true;continue}
-    if(q===quote){closed=true;break}
-   }
-   if(!closed)throw Error("unterminated source literal at byte "+start);
-   continue;
-  }
-  if(isSourceNameStart(scalarAt(text,i))){
-   const start=i;i=sourceNameEnd(text,i);
-   pushToken({text:text.slice(start,i),offset:start,id:true});continue;
-  }
-  pushToken({text:c,offset:i,id:false});i++;
- }
- return tokens;
+ return lexicalTokensForPreflight(text);
 }
 
 /**
@@ -219,7 +135,7 @@ export function rejectRetiredSourceOperators(sourceBytes,operatorProfile="legacy
   }
   const glyph=isDouble?"^^":token.text;
   throw Error("ATTO_REMOVED_OPERATOR: '"+glyph+
-    "' is not an AttoLang source operator at offset "+new TextEncoder().encode(raw.slice(0,token.offset)).byteLength);
+    "' is not an AttoLang source operator at offset "+sourceByteOffset(raw,token.offset));
  }
 }
 
@@ -341,6 +257,27 @@ export function rejectUnsupportedModelSource(sourceBytes){
  }
 }
 
+// Lexical capability fence for the zero-import scalar profile, not native frontend proof.
+export function rejectUnsupportedCriticalSuspendsSource(sourceBytes){
+ const tokens=tupleV2Tokens(sourceBytes);
+ const effects=new Set(["suspends","susp","suspend","⧖","∂"]);
+ const callables=new Set(["fnc","routine","mtd","method"]);
+ for(let i=0;i<tokens.length;i++){
+  const x=tokens[i].text, next=tokens[i+1]?.text, prev=tokens[i-1]?.text;
+  if(prev===".")continue;
+  const effect=effects.has(x);
+  if(x==="async"&&callables.has(next))throw Error("E_CALLABLE_MODIFIERS: async callable is removed; use suspends");
+  if((x==="critical"&&effects.has(next))||(effect&&next==="critical"))
+   throw Error("E_CALLABLE_MODIFIERS: critical suspends callable is forbidden");
+  if(x==="critical"&&(callables.has(next)||["{","["].includes(next)||prev==="try"||(["pub","private"].includes(prev)&&tokens[i+2]?.text==="(")))
+   throw Error("E_CRITICAL_UNSUPPORTED: scalar Wasm bridge has no scheduler-owned guard");
+  if(effect&&callables.has(next))
+   throw Error("E_SUSPENDS_UNSUPPORTED: scalar Wasm bridge lacks typed continuation lowering");
+  if(x==="await"&&next&&next!==";"&&next!=="="&&next!==")"&&next!=="}")
+   throw Error("E_SUSPENDS_UNSUPPORTED: scalar Wasm bridge lacks typed continuation lowering");
+ }
+}
+
 export function rejectUnsupportedInvertedLayoutSource(sourceBytes){
  const tokens=tupleV2Tokens(sourceBytes);
  const is=(i,text)=>tokens[i]?.id===true&&tokens[i].text===text;
@@ -450,6 +387,8 @@ export function rejectUnsupportedHeapContainerSource(sourceBytes){
  */
 export function rejectUnsupportedActorPipeSource(sourceBytes) {
  const tokens=tupleV2Tokens(sourceBytes);
+ const text=rejectBidirectionalSourceControls(sourceBytes);
+ const byteOffset=index=>sourceByteOffset(text,index);
  const reservedBefore=new Set([
   "fnc","routine","method","define","pub","static","val",
   "let","const","final","return","spawn","pipe","rpipe",
@@ -459,7 +398,7 @@ export function rejectUnsupportedActorPipeSource(sourceBytes) {
  for(let i=0;i<tokens.length;i++) {
   const current=tokens[i];
   if(!current.id)continue;
-  if(!["pipe","rpipe","stop"].includes(current.text))continue;
+  if(!applySource(sourceIncludes,["pipe","rpipe","stop"],[current.text]))continue;
   const prev=tokens[i-1],next=tokens[i+1];
   // The ! belongs to the contextual operator only when contiguous. A
   // separate logical ! or an identifier suffix must never be rewritten.
@@ -471,7 +410,7 @@ export function rejectUnsupportedActorPipeSource(sourceBytes) {
   // A globally rewritten 'stop!' would be unsafe; this only recognizes the
   // exact contiguous operator in a token stream that skips literals/trivia.
   if(current.text==="stop") {
-    if(bang)throw Error("wasm graceful actor stop! source lowering unsupported at byte "+current.offset);
+    if(bang)throw Error("wasm graceful actor stop! source lowering unsupported at byte "+byteOffset(current.offset));
     continue;
   }
 
@@ -479,21 +418,21 @@ export function rejectUnsupportedActorPipeSource(sourceBytes) {
   // when its endpoints are missing or malformed. The actual compiler must
   // reject such source, but no scalar artifact should reach that invocation.
   if (bang)
-    throw Error("wasm actor "+current.text+"! source lowering unsupported at byte "+current.offset);
+    throw Error("wasm actor "+current.text+"! source lowering unsupported at byte "+byteOffset(current.offset));
 
   const classCall=current.text==="pipe" && prev?.text==="." &&
       tokens[i-2]?.id && tokens[i-2].text==="ActorUtils";
   const classColonCall=current.text==="pipe" && prev?.text===":" &&
       tokens[i-2]?.text===":" &&
       tokens[i-3]?.id && tokens[i-3].text==="ActorUtils";
-  const leftEnd=prev && ((prev.id && !reservedBefore.has(prev.text)) ||
-      [")","]","}"].includes(prev.text));
-  const rightStart=rhs && ((rhs.id&&!forbiddenNext.has(rhs.text)) ||
-      ["(","["].includes(rhs.text));
+  const leftEnd=prev && ((prev.id && !applySource(sourceSetHas,reservedBefore,[prev.text])) ||
+      applySource(sourceIncludes,[")","]","}"],[prev.text]));
+  const rightStart=rhs && ((rhs.id&&!applySource(sourceSetHas,forbiddenNext,[rhs.text])) ||
+      applySource(sourceIncludes,["(","["],[rhs.text]));
   // Reject named-actor and stream/channel edges in both lexical directions.
   // Never emit a scalar Wasm guest for unknown continuous transport.
   if(classCall||classColonCall||(leftEnd&&rightStart))
-    throw Error("wasm actor "+current.text+(bang?"!":"")+" source lowering unsupported at byte "+current.offset);
+    throw Error("wasm actor "+current.text+(bang?"!":"")+" source lowering unsupported at byte "+byteOffset(current.offset));
  }
 }
 /** ActorGroup/Topic source lowering is not implemented by the Wasm bridge yet. */
@@ -728,6 +667,7 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
  rejectUnsupportedTupleV2Source(sourceBytes);
  rejectUnsupportedStructuralPatternSource(sourceBytes);
  rejectUnsupportedSharedTcpPoolSource(sourceBytes);
+ rejectUnsupportedCriticalSuspendsSource(sourceBytes);
  rejectUnsupportedInvertedLayoutSource(sourceBytes);
  rejectMutexResourceClassSource(sourceBytes);
  rejectUnsupportedHeapContainerSource(sourceBytes);

@@ -1,3 +1,5 @@
+import {types} from "node:util";
+const trustedIsProxy=types.isProxy, trustedIsBytes=types.isUint8Array, trustedApply=Reflect.apply;
 /**
  * Capability-free source preflight for the scalar-only Wasm compiler bridge.
  * No source actors or reactor threads are currently available to a Wasm guest.
@@ -15,18 +17,19 @@ const sharedLength = typeof SharedArrayBuffer === "function"
   ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype,"byteLength").get : null;
 
 export function rejectUnsupportedActorThreadSource(snapshot) {
-  if (!(snapshot instanceof Uint8Array))
+  if (trustedIsProxy(snapshot)) throw new TypeError("WASM source preflight rejects Proxy byte views");
+  if (!trustedIsBytes(snapshot))
     throw new TypeError("source preflight requires immutable snapshot bytes");
   // Apply the same 1 MiB byte cap as the scalar compiler frontends before
   // allocating a decoded copy or scanning long, token-free comment payloads.
   let length, backing;
-  try { length = actualByteLength.call(snapshot); backing = actualBuffer.call(snapshot); }
+  try { length = trustedApply(actualByteLength,snapshot,[]); backing = trustedApply(actualBuffer,snapshot,[]); }
   catch { throw new TypeError("source preflight requires genuine Uint8Array bytes"); }
   if (length > 1_048_576)
     throw Error("WASM source preflight exceeds 1 MiB byte budget");
   if (sharedLength) {
     let shared = false;
-    try { sharedLength.call(backing); shared = true; } catch {}
+    try { trustedApply(sharedLength,backing,[]); shared = true; } catch {}
     if (shared) throw Error("WASM source preflight refuses shared source backing");
   }
   const source = decoder.decode(snapshot);
@@ -86,7 +89,7 @@ export function rejectUnsupportedActorThreadSource(snapshot) {
   // boundary; plain identifiers and property references must remain valid.
   const supervisorModifiers = new Set([
     "pub", "private", "shared", "untrusted", "serial", "abstract",
-    "transform", "pipe", "http", "tcp", "ws", "websocket", "stream", "unary", "internal", "external"
+    "transform", "pipe", "http", "tcp", "ws", "websocket", "stream", "unary", "internal", "external", "suspends", "susp"
   ]);
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i] === "@" && tokens[i+1] === "ActorMaxThreads")

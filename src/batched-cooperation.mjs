@@ -26,7 +26,7 @@ export class BatchedCooperationMeter {
   begin_dispatch() {
     if (this.#servicingCheckpoint)
       throw new Error('reentrant cooperation dispatch reset');
-    this.#phase = 0;
+    // Task-owned phase survives redispatch; reset only fairness work.
     this.#completed = 0;
   }
 
