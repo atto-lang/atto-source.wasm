@@ -144,3 +144,37 @@ test("direct helper witness rejects safe inputs, decoy calls and unchecked flow"
   assert.throws(()=>assertCheckedOverflowIr(bad,"sadd"),/admitted direct-call witness/,from);
  }
 });
+
+test("checked negative literal preparation reaches the actual helper fault",()=>{
+ const base=linked.slice(0,linked.indexOf('define i64 @main() {'));
+ const prefix=[
+  'define i64 @main() {','entry:',
+  '  %neg.checked = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 0, i64 1)',
+  '  %neg.value = extractvalue { i64, i1 } %neg.checked, 0',
+  '  %neg.overflow = extractvalue { i64, i1 } %neg.checked, 1',
+  '  br i1 %neg.overflow, label %neg.trap, label %neg.ok',
+  'neg.trap:', '  call void @llvm.trap()', '  unreachable', 'neg.ok:'
+ ].join("\n")+"\n";
+ const single=(op)=>base.slice(0,base.indexOf('  %sub.checked = call'))
+   .replaceAll('llvm.sadd.with.overflow.i64','llvm.'+op+'.with.overflow.i64')
+   +'  ret i64 %add.value\n}\n';
+ const make=(op,n)=>single(op)+prefix+'  %result = call i64 @calculate(i64 '+n+', i64 %neg.value)\n  ret i64 %result\n}\n';
+ for(const [op,n] of [['smul','-9223372036854775808'],['sadd','-9223372036854775808'],['ssub','9223372036854775807']])
+  assert.doesNotThrow(()=>assertCheckedOverflowIr(make(op,n),op));
+ const safe=make('sadd','40');
+ assert.throws(()=>assertCheckedOverflowIr(safe,'sadd'),/direct-call witness/);
+ const valid=make('smul','-9223372036854775808');
+ for(const [from,to] of [
+  ['i64 0, i64 1','i64 0, i64 0'],
+  ['i64 0, i64 1','i64 0, i64 9223372036854775808'],
+  ['br i1 %neg.overflow,','br i1 %neg.value,'],
+  ['label %neg.trap, label %neg.ok','label %neg.ok, label %neg.trap'],
+  ['i64 %neg.value)','i64 %neg.overflow)'],
+  ['i64 %neg.value)','i64 -1)'],
+  ['%result = call i64','%neg.value = call i64'],
+  ['neg.ok:','neg.ok:\n  call void @other()']
+ ]) {
+  const changed=valid.replace(from,to);assert.notEqual(changed,valid);
+  assert.throws(()=>assertCheckedOverflowIr(changed,'smul'),/direct-call witness/);
+ }
+});
