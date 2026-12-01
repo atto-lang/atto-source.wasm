@@ -83,3 +83,64 @@ test("only an i64-specific compiler diagnostic qualifies as overflow refusal",()
     "oreslang-llvmc: invalid syntax\nother tool: overflow"
   ]) assert.equal(isSignedI64OverflowDiagnostic(Error(unrelated)),false,unrelated);
 });
+
+const linked=[
+ 'target triple = "wasm32-unknown-unknown"',
+ 'declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)',
+ 'declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)',
+ 'declare void @llvm.trap()',
+ 'define internal i64 @calculate(i64 %a, i64 %b) {',
+ 'entry:',
+ '  %a.slot = alloca i64, align 8',
+ '  %b.slot = alloca i64, align 8',
+ '  store i64 %a, ptr %a.slot, align 8',
+ '  store i64 %b, ptr %b.slot, align 8',
+ '  %x = load i64, ptr %a.slot, align 8',
+ '  %y = load i64, ptr %b.slot, align 8',
+ '  %add.checked = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x, i64 %y)',
+ '  %add.value = extractvalue { i64, i1 } %add.checked, 0',
+ '  %add.overflow = extractvalue { i64, i1 } %add.checked, 1',
+ '  br i1 %add.overflow, label %add.trap, label %add.ok',
+ 'add.trap:',
+ '  call void @llvm.trap()',
+ '  unreachable',
+ 'add.ok:',
+ '  %sub.checked = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %add.value, i64 %y)',
+ '  %sub.value = extractvalue { i64, i1 } %sub.checked, 0',
+ '  %sub.overflow = extractvalue { i64, i1 } %sub.checked, 1',
+ '  br i1 %sub.overflow, label %sub.trap, label %sub.ok',
+ 'sub.trap:',
+ '  call void @llvm.trap()',
+ '  unreachable',
+ 'sub.ok:',
+ '  ret i64 %sub.value',
+ '}',
+ 'define i64 @main() {',
+ 'entry:',
+ '  %result = call i64 @calculate(i64 9223372036854775807, i64 1)',
+ '  ret i64 %result',
+ '}'
+].join("\n")+"\n";
+test("admit direct-return checked helper, including intermediate overflow",()=>{
+ assert.doesNotThrow(()=>assertCheckedOverflowIr(linked,"sadd"));
+ assert.throws(()=>assertCheckedOverflowIr(linked,"ssub"),/admitted direct-call witness/);
+});
+test("direct helper witness rejects safe inputs, decoy calls and unchecked flow",()=>{
+ for(const [from,to] of [
+  ['i64 9223372036854775807, i64 1','i64 40, i64 2'],
+  ['ret i64 %result','ret i64 42'],
+  ['@calculate(i64 922','@other(i64 922'],
+  ['br i1 %add.overflow,','br i1 %sub.overflow,'],
+  ['label %add.trap, label %add.ok','label %add.ok, label %add.trap'],
+  ['call void @llvm.trap()','call void @other()'],
+  ['%add.checked, 1','%sub.checked, 1'],
+  ['store i64 %a, ptr %a.slot','store i64 %a, ptr %unknown'],
+  ['ret i64 %sub.value','ret i64 %add.value'],
+  ['add.ok:','add.ok:\n  call void @other()'],
+  ['sub.ok:','dead:\n  unreachable\nsub.ok:'],
+  ['i64 9223372036854775807, i64 1','i64 9223372036854775808, i64 1']
+ ]) {
+  const bad=linked.replace(from,to);assert.notEqual(bad,linked);
+  assert.throws(()=>assertCheckedOverflowIr(bad,"sadd"),/admitted direct-call witness/,from);
+ }
+});
