@@ -143,7 +143,7 @@ export class PooledWasmActors {
           if (ticket !== undefined && ticket < earliest) { earliest = ticket; index = i; }
         }
       }
-      const [actor] = carrier.ready.splice(index, 1);
+      const actor = index === 0 ? carrier.ready.shift() : carrier.ready.splice(index, 1)[0];
       actor.queued = false;
       if (!actor.queue.length) continue;
       const op = actor.queue.shift();
