@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,writeFile,lstat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,isAbsolute} from 'node:path';
 import {compileOresToWasm,readBoundedRegularFile} from '../scripts/compile-ores.mjs';
+import {cleanupRealCompilerWorkspace} from '../scripts/cleanup-real-compiler.mjs';
 import {readAtomicRelease} from '../scripts/atomic-release.mjs';
 import {runIsolatedCoreGuest} from '../src/isolated-runner.mjs';
 const fixtures=[{"name":"admission","sha":"87cbbdcabc55fb25ffda29c54519769fd7f0a339","entry":"vrtl_fixture"},{"name":"lifecycle","sha":"b2e900250142f1d2b0a05d503427c1da5e1d5aec","entry":"lifecycle_fixture"}];
@@ -47,5 +48,6 @@ test('exact shared fixtures through LLVM wasm32 bridge and isolated runner',{
       assert.equal(result.value,42n);
       console.log('VRTL_WASM32_GUEST '+f.name+' result=42 blob='+f.sha);
     }
-  }finally{await rm(dir,{recursive:true,force:true});}
+  }finally{await cleanupRealCompilerWorkspace(dir);}
+  await assert.rejects(lstat(dir),{code:'ENOENT'});
 });
