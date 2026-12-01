@@ -22,6 +22,30 @@ function rejectElasticOptions(options) {
       throw new TypeError('WASM elastic actor scheduling unsupported: ' + key);
   }
 }
+// Runtime selection is pool-scoped and fixed before any Worker starts.
+// This profile supports only per-carrier FIFO and actor round-robin. It does
+// not implement global FIFO across carriers, deadlines, or virtual clocks.
+const SCHEDULER_UNSUPPORTED = Object.freeze([
+  'scheduler_mode','scheduler-mode','clockMode','clock_mode','clock-mode',
+  'schedulerThreads','scheduler_threads','scheduler-threads',
+  'schedulerQuantum','scheduler_quantum','scheduler-quantum',
+  'schedulerQueueBound','scheduler_queue_bound','scheduler-queue-bound',
+  'schedulerSeed','scheduler_seed','scheduler-seed','timeScale','time_scale','time-scale',
+  'deadlineMiss','deadline_miss','deadline-miss','schedulerBacklog','scheduler_backlog',
+  'scheduler-backlog','schedulerMaxCatchUp','scheduler_max_catch_up','scheduler-max-catch-up'
+]);
+function schedulerMode(options, spawn = false) {
+  for (const key of SCHEDULER_UNSUPPORTED)
+    if (Object.prototype.hasOwnProperty.call(options, key))
+      throw new TypeError('WASM scheduler option unsupported: ' + key);
+  if (!Object.prototype.hasOwnProperty.call(options, 'schedulerMode')) return 'round-robin';
+  if (spawn) throw new TypeError('WASM scheduler mode is pool-scoped');
+  switch (options.schedulerMode) {
+    case '0': case 'auto': case '2': case 'round-robin': return 'round-robin';
+    case '1': case 'fifo': return 'fifo';
+    default: throw new TypeError('WASM scheduler mode unsupported');
+  }
+}
 const bounded = (n, min, max, name) => {
   if (!Number.isSafeInteger(n) || n < min || n > max) throw new RangeError('invalid ' + name);
   return n;
@@ -45,10 +69,12 @@ export class PooledWasmActors {
   #timeoutMs;
   #isolation;
   #threadPolicy;
+  #schedulerMode;
 
   constructor(options = {}) {
     // Admit only implemented host options BEFORE starting any OS Worker.
     rejectElasticOptions(options);
+    this.#schedulerMode = schedulerMode(options);
     const {workers = 2, maxActors = 256, mailboxCapacity = 16, timeoutMs = 2000,
       isolation = 'shared', threadPolicy = null} = options;
     // Every admitted actor owns private, import-free, non-shared linear memory.
@@ -81,6 +107,7 @@ export class PooledWasmActors {
   }
   get isolation() {return this.#isolation;}
   get threadPolicy() {return this.#threadPolicy;}
+  get schedulerMode() {return this.#schedulerMode;}
   get workerCount() {return this.#carriers.length;}
   get actorCount() {return this.#actors.size;}
   get activeWorkerCount() {return this.#carriers.filter(c => !c.dead).length;}
@@ -106,11 +133,22 @@ export class PooledWasmActors {
   #pump(carrier) {
     if (this.#closed || carrier.dead || carrier.active) return;
     while (carrier.ready.length) {
-      const actor = carrier.ready.shift();
+      // FIFO orders eligible actor-head operations by admission ticket within
+      // this carrier. Scan is bounded by the configured actor capacity.
+      let index = 0;
+      if (this.#schedulerMode === 'fifo') {
+        let earliest = Infinity;
+        for (let i = 0; i < carrier.ready.length; i++) {
+          const ticket = carrier.ready[i].queue[0]?.ticket;
+          if (ticket !== undefined && ticket < earliest) { earliest = ticket; index = i; }
+        }
+      }
+      const [actor] = carrier.ready.splice(index, 1);
       actor.queued = false;
       if (!actor.queue.length) continue;
       const op = actor.queue.shift();
-      // Requeue a busy sender BEHIND other actors: actor-level round robin.
+      // Requeue a busy sender behind other actors; FIFO mode instead ranks
+      // eligible queue heads by admission ticket.
       this.#markReady(actor);
       carrier.active = {actor, op};
       carrier.timer = setTimeout(() => void this.#retireCarrier(carrier, Error('actor execution deadline exceeded')),
@@ -282,6 +320,7 @@ export class PooledWasmActors {
 
   async spawn(bytes, options = {}) {
     rejectElasticOptions(options);
+    schedulerMode(options, true);
     const {expectedSha256, trusted = false, checkedRecursionV1 = false} = options;
     if(typeof checkedRecursionV1!=='boolean') throw TypeError('invalid checked recursion ABI selector');
     if (this.#closed) throw Error('actor pool retired');
