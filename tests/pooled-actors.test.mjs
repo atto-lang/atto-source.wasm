@@ -384,3 +384,45 @@ test('unsupported elastic options are denied before allocating pooled Workers', 
     await pool.close();
   }
 });
+
+test('scheduler mode aliases choose distinct actual pooled Worker dispatch order', async () => {
+  const wasm = compile();
+  for (const [requested, expectedMode, expectedOrder] of [
+    ['0','round-robin',['a1','a2','b1','a3','b2']],
+    ['2','round-robin',['a1','a2','b1','a3','b2']],
+    ['1','fifo',['a1','a2','a3','b1','b2']],
+    ['fifo','fifo',['a1','a2','a3','b1','b2']],
+  ]) {
+    const pool = new PooledWasmActors({workers:1,schedulerMode:requested});
+    try {
+      assert.equal(pool.schedulerMode,expectedMode);
+      const options = {trusted:true,expectedSha256:pin(wasm)};
+      const a = await pool.spawn(wasm,options);
+      const b = await pool.spawn(wasm,options);
+      const observed = [];
+      const record = (actor,label) => actor.send(1n).then(value => {observed.push(label);return value;});
+      // All five admissions happen synchronously before any Worker receipt.
+      assert.deepEqual(await Promise.all([
+        record(a,'a1'),record(a,'a2'),record(a,'a3'),record(b,'b1'),record(b,'b2')
+      ]),[1n,2n,3n,1n,2n]);
+      assert.deepEqual(observed,expectedOrder);
+      await Promise.all([a.stop(),b.stop()]);
+    } finally {await pool.close();}
+  }
+});
+test('unsupported scheduler and clock policy rejects before actor admission', async () => {
+  for (const mode of ['3','work-stealing','11','deterministic','edf','unknown',3,null,undefined]) {
+    assert.throws(()=>new PooledWasmActors({workers:1,schedulerMode:mode}),/WASM scheduler mode unsupported/);
+  }
+  for (const key of ['scheduler-mode','scheduler_mode','clockMode','clock-mode','timeScale',
+    'schedulerQuantum','schedulerSeed','schedulerBacklog','deadlineMiss','schedulerThreads']) {
+    assert.throws(()=>new PooledWasmActors({workers:1,[key]:'auto'}),/WASM scheduler option unsupported/);
+  }
+  const pool = new PooledWasmActors({workers:1});
+  try {
+    assert.equal(pool.schedulerMode,'round-robin');
+    await assert.rejects(pool.spawn(new Uint8Array(0),{schedulerMode:'fifo'}),/pool-scoped/);
+    await assert.rejects(pool.spawn(new Uint8Array(0),{clockMode:'virtual'}),/scheduler option unsupported/);
+    assert.equal(pool.actorCount,0);
+  } finally {await pool.close();}
+});
