@@ -77,6 +77,6 @@
 ; Mutation: wrapping the counter instead of saturating re-arms fairness.
 (push)
 (assert (= count U))
-(assert (< (mod (+ count 1) (+ U 1)) 512))
+(assert (< (mod (+ count 1) 18446744073709551616) 512))
 (check-sat)
 (pop)
