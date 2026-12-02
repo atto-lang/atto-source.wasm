@@ -23,6 +23,9 @@ export function semanticCompilerRejection(error) {
   // infrastructure failures merely because they use "forbidden"/"removed"
   // instead of "unsupported". Keep these conditional on compiler-exact and
   // the existing infrastructure-denial screen above.
+  // LLVM's typed scalar frontend emits this exact one-line diagnostic.
+  // Do not accept arbitrary "requires" prose or a diagnostic from a linker.
+  if (/^oreslang-llvmc:[ \t]+arithmetic requires int, got (?:bool|string) at byte [0-9]+[ \t]*\n?$/i.test(diagnostics)) return true;
   return /\b(?:syntax|unexpected|unknown|unbound|unsupported|invalid|expected|literal|identifier|parse|operator|division|separator)\b/i.test(diagnostics) ||
     /\b(?:async|critical|suspends)\b[^\r\n]{0,160}\b(?:modifier|forbidden|removed|disallowed|incompatible)\b/i.test(diagnostics);
 }
