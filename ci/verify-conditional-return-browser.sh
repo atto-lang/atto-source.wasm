@@ -27,4 +27,4 @@ export ATTO_BROWSER_COMPILER_SHA256="$(sha256sum "$ATTO_BROWSER_COMPILER" | cut 
 export ATTO_CONDITIONAL_CORPUS_SHA256="$(sha256sum "$ATTO_CONDITIONAL_CORPUS" | cut -d' ' -f1)"
 export ATTO_CONDITIONAL_BROWSER_REQUIRED=1
 node --version
-node --test "$root/tests/conditional-return-browser-abi.test.mjs"
+node --test "$root/tests/fixtures/conditional-return-selector-corpus.test.mjs" "$root/tests/conditional-return-browser-abi.test.mjs"
