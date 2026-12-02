@@ -4,6 +4,8 @@ on:
     paths:
       - 'core/perf_policy.atto'
       - 'verification/formal/perf-policy-bounds-v1.smt2'
+      - 'verification/formal/perf-policy-guard-refinement-v1.smt2'
+      - 'tests/perf-policy-guarded-sampling-reference.cjs'
       - '.github/workflows/perf-policy-bounds-proof.yml'
 permissions:
   contents: read
@@ -33,5 +35,21 @@ jobs:
           test "$actual" = "$expected"
           printf '%s\n' "$actual"
           echo 'PERF_POLICY_ABSTRACT_BOUNDS_PASS unsat=12 sat=5 NOT_COMPILER_LOWERING_EVIDENCE'
+          test "$(git hash-object verification/formal/perf-policy-guard-refinement-v1.smt2)" = '879c3a78dab9d1388de55b4050c3372277fc54fa'
+          actual="$(z3 -T:30 verification/formal/perf-policy-guard-refinement-v1.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat sat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          echo 'PERF_POLICY_GUARD_REFINEMENT_PASS unsat=4 sat=3 ABSTRACT_ONLY'
           git diff --exit-code HEAD
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Execute synthetic guarded Wasm reference and mutation controls
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/perf-policy-guarded-sampling-reference.cjs)" = '12501e6fb602e2c3ae9baa326e608aa4fc712650'
+          node tests/perf-policy-guarded-sampling-reference.cjs
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER_REFERENCE %H %T'
