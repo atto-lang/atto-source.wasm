@@ -84,8 +84,8 @@ class BackendPrivateCIContractTests(unittest.TestCase):
         baseline = self.workflow.read_text(encoding="utf-8")
         for obsolete in [
             baseline.replace(
-                '          python3 scripts/check_backend_private_ci_contract.py --backend',
-                '          # python3 scripts/check_backend_private_ci_contract.py --backend'),
+                '          python3 scripts/check_backend_private_ci_contract.py --public-provenance --backend',
+                '          # python3 scripts/check_backend_private_ci_contract.py --public-provenance --backend'),
             baseline.replace(
                 '        run: python3 -m unittest discover -s tests -p test_guest_capability_admission.py -v',
                 '        run: echo mocked-pass'),
@@ -93,6 +93,7 @@ class BackendPrivateCIContractTests(unittest.TestCase):
             baseline.replace('  pull_request:', '  pull_request:\n  schedule:'),
         ]:
             with self.subTest(workflow=obsolete[-90:]):
+                self.assertNotEqual(baseline, obsolete, "mutation must alter workflow bytes")
                 self.workflow.write_text(obsolete, encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "workflow integrity"):
                     policy.verify("java")
