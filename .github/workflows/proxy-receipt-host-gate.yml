@@ -22,4 +22,5 @@ jobs:
         with:
           node-version: '22'
       - run: node --test tests/proxy-receipt-gate-v1.test.mjs tests/proxy-mailbox-ticket-v1.test.mjs
-      - run: echo 'HOST_MODEL_ONLY: no compiled .atto remote actor, IPC, or cryptographic authentication'
+      - run: |
+          echo 'HOST_MODEL_ONLY: no compiled .atto remote actor, IPC, or cryptographic authentication'

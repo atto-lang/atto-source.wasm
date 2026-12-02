@@ -38,6 +38,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22.16.0'
+      - name: Execute host-only diagnostic classifier controls
+        run: node --test tests/oresllm-compiler-evidence.test.mjs tests/oresllm-scalar-type-rejection.test.mjs
       - name: Build pinned public LLVM compiler without credentials
         run: |
           set -euo pipefail
