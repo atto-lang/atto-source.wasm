@@ -1,0 +1,37 @@
+name: Profiling policy abstract signed-i64 bounds
+on:
+  pull_request:
+    paths:
+      - 'core/perf_policy.atto'
+      - 'verification/formal/perf-policy-bounds-v1.smt2'
+      - '.github/workflows/perf-policy-bounds-proof.yml'
+permissions:
+  contents: read
+jobs:
+  abstract-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Replay pinned abstract policy model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object core/perf_policy.atto)" = '5bec855275bac6313c209d951cc1d797149fa386'
+          test "$(git hash-object verification/formal/perf-policy-bounds-v1.smt2)" = '52d7dd918771a0202915e4344a54dcab31f42424'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          actual="$(z3 -T:30 verification/formal/perf-policy-bounds-v1.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          echo 'PERF_POLICY_ABSTRACT_BOUNDS_PASS unsat=12 sat=5 NOT_COMPILER_LOWERING_EVIDENCE'
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
