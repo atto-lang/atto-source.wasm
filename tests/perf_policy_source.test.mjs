@@ -12,12 +12,28 @@ test('pure source contains the five required independently owned core functions'
 test('core admission has no runtime clocks, imports, heap, I/O or eval',()=>{
  assert.doesNotMatch(executable,/process\.|stdio\.|import |malloc|new Array|\bnew\b|eval\(|spawn|await |thread/);
 });
-test('sampling guards zero divisor before multiplication and never uses reserved percent',()=>{
- const sample=body('perf_should_sample','perf_duration_ns');
- assert.match(sample,/every_n < 1 \|\| every_n > 65536/);
- assert.ok(sample.indexOf('every_n < 1')<sample.indexOf('sample_key / every_n'));
- assert.match(sample,/\(sample_key \/ every_n\) \* every_n == sample_key/);
+// Static source contract only; actual compiled behavior is covered by the 53-vector guest lane.
+function assertSamplingContract(sample) {
+ assert.match(sample,/^\(int sample_key, int every_n\): bool\s*\{\s*if sample_key < 0 \|\| every_n < 1 \|\| every_n > 65536; do\s*return false;\s*fi\s*return Integer\.rem\(sample_key, \(every_n > 0 \? every_n : 1\)\) == 0;\s*\}\s*$/);
  assert.doesNotMatch(sample,/%/);
+}
+test('sampling rejects invalid inputs before guarded remainder and never uses reserved percent',()=>{
+ assertSamplingContract(body('perf_should_sample','perf_duration_ns'));
+});
+test('sampling source contract rejects guard and divisor regressions',()=>{
+ const sample=body('perf_should_sample','perf_duration_ns');
+ for(const [before,after] of [
+  ['sample_key < 0 || ',''],
+  ['every_n < 1','every_n < 0'],
+  ['every_n > 65536','every_n > 65537'],
+  ['return false;','return true;'],
+  ['(every_n > 0 ? every_n : 1)','every_n'],
+  ['(every_n > 0 ? every_n : 1)','(every_n > 0 ? every_n : 0)'],
+  ['== 0;','== 1;'],
+ ]){
+  assert.ok(sample.includes(before), 'mutation must change source');
+  assert.throws(()=>assertSamplingContract(sample.replace(before,after)), {name:'AssertionError'});
+ }
 });
 test('finite owner capacity and disabled path are checked before occupation',()=>{
  const cap=body('perf_can_record','perf_next_dropped');
