@@ -32,11 +32,28 @@ function assertDirectCheckedCall(ir,mainBody,operation) {
   const MIN=-(1n<<63n),MAX=(1n<<63n)-1n;
   const lines=s=>s.split("\n").map(x=>x.replace(/;.*$/,"").trim()).filter(Boolean);
   const m=lines(mainBody);
-  if(m.length!==3||m[0]!=="entry:")deny();
-  const call=new RegExp("^("+SSA+") = call i64 @("+NAME+")\\(i64 ("+INT+"), i64 ("+INT+")\\)$").exec(m[1]);
-  if(!call||call[2]==="main"||m[2]!=="ret i64 "+call[1])deny();
-  const args=call.slice(3).map(x=>BigInt(x));
-  if(args.some(x=>x<MIN||x>MAX))deny();
+  if(![3,11].includes(m.length)||m[0]!=="entry:")deny();
+  // LLVM may lower a negative literal to one checked constant subtraction.
+  // Validate the full prefix and its normal continuation before using its value.
+  const prefix=new Map();
+  if(m.length===11){
+    const p=new RegExp("^("+SSA+") = call \\{ i64, i1 \\} @llvm\\.ssub\\.with\\.overflow\\.i64\\(i64 0, i64 ("+INT+")\\)$").exec(m[1]);
+    if(!p)deny();
+    const literal=BigInt(p[2]), exact=-literal;
+    if(literal<0n||literal>MAX||exact<MIN||exact>MAX)deny();
+    const ex=new RegExp("^("+SSA+") = extractvalue \\{ i64, i1 \\} ("+SSA+"), ([01])$");
+    const v=ex.exec(m[2]),flag=ex.exec(m[3]);
+    const b=new RegExp("^br i1 ("+SSA+"), label %("+NAME+"), label %("+NAME+")$").exec(m[4]);
+    if(!v||!flag||!b||v[2]!==p[1]||flag[2]!==p[1]||v[3]!=="0"||flag[3]!=="1"||b[1]!==flag[1]||
+       new Set([p[1],v[1],flag[1]]).size!==3||new Set(["entry",b[2],b[3]]).size!==3||
+       m[5]!==b[2]+":"||m[6]!=="call void @llvm.trap()"||m[7]!=="unreachable"||m[8]!==b[3]+":")deny();
+    prefix.set(v[1],exact);
+    prefix.set(p[1],null);prefix.set(flag[1],null);
+  }
+  const call=new RegExp("^("+SSA+") = call i64 @("+NAME+")\\(i64 ("+INT+"|"+SSA+"), i64 ("+INT+"|"+SSA+")\\)$").exec(m.at(-2));
+  if(!call||call[2]==="main"||m.at(-1)!=="ret i64 "+call[1]||prefix.has(call[1]))deny();
+  const args=call.slice(3).map(x=>{if(x.startsWith("%")){if(typeof prefix.get(x)!=="bigint")deny();return prefix.get(x);}return BigInt(x);});
+  if(args.some(x=>x<MIN||x>MAX)||prefix.size&&!call.slice(3).some(x=>typeof prefix.get(x)==="bigint"))deny();
   const defs=[...ir.matchAll(/^define[^\n]*\{\s*\n([\s\S]*?)^\}[ \t]*$/gm)];
   if(defs.length!==2||[...ir.matchAll(/^define\b/gm)].length!==2)deny();
   const header=new RegExp("^define[ \\t]+(?:(?:internal|private)[ \\t]+)?i64[ \\t]+@"+call[2].replace(/[.*+?^$(){}|[\]\\]/g,"\\/** Require an intrinsic's overflow flag")+"\\(i64 ("+SSA+"), i64 ("+SSA+")\\)(?:[ \\t]+#[0-9]+)?[ \\t]*\\{");
@@ -103,7 +120,7 @@ export function assertCheckedOverflowIr(ir,operation){
   const body=entries[0][1];
   const pairs=[...body.matchAll(PAIR)];
   const pairOps=new Map(pairs.map(match=>[match[1],match[2]]));
-  if(![...pairOps.values()].includes(operation))
+  if(/^\s*%[A-Za-z_0-9.$]+\s*=\s*call\s+i64\s+@/m.test(body)||![...pairOps.values()].includes(operation))
     return assertDirectCheckedCall(ir,body,operation);
   const flags=new Map([...body.matchAll(FLAG)]
     .filter(match=>pairOps.has(match[2])).map(match=>[match[1],match[2]]));
