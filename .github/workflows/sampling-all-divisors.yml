@@ -5,6 +5,8 @@ on:
       - 'core/perf_policy.atto'
       - 'verification/formal/sampling-quotient-bounds.smt2'
       - 'verification/formal/sampling-remainder-8-v1.smt2'
+      - 'verification/formal/remainder-step-i64.smt2'
+      - 'verification/formal/remainder-induction.smt2'
       - 'tests/sampling-all-divisors.cjs'
       - 'tests/perf-policy-guarded-sampling-reference.cjs'
       - '.github/workflows/sampling-all-divisors.yml'
@@ -42,6 +44,16 @@ jobs:
             test "$actual" = "$expected"
             printf '%s\n' "$model" "$actual"
           done
+          test "$(git hash-object verification/formal/remainder-step-i64.smt2)" = '487e9a6b47e624f3b51d6a90cb3ec36db6b40fbb'
+          test "$(git hash-object verification/formal/remainder-induction.smt2)" = '51deae2bbc28f1b06568971e5b1aaef7cfd083f0'
+          actual="$(z3 -T:30 verification/formal/remainder-step-i64.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          actual="$(z3 -T:30 verification/formal/remainder-induction.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
           node tests/sampling-all-divisors.cjs
           git diff --exit-code HEAD
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
