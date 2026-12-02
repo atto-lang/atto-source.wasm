@@ -9,6 +9,13 @@ jobs:
   stategraph-wasm-native:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      ORESLANG_LLVM_COMPILER: ${{ vars.ORESLANG_LLVM_COMPILER }}
+      ORESLANG_LLVM_COMPILER_SHA256: ${{ vars.ORESLANG_LLVM_COMPILER_SHA256 }}
+      ORESLANG_LLVM_SOURCE_SHA: ${{ vars.ORESLANG_LLVM_SOURCE_SHA }}
+      PUBLIC_LLVM_HEAD: 50e504f038be7fbe8567ffc3a270a4405a8832eb
+      PUBLIC_LLVM_TREE: e50df4ae9924afb9ba93fb8aa35dbd7d682cc89c
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -17,15 +24,41 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
-      - name: Install wasm32 clang and lld
-        run: sudo apt-get update && sudo apt-get install -y clang lld
+      - name: Verify exact source and install wasm32 toolchain
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git diff --exit-code HEAD
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld llvm-dev cmake ninja-build
+      - name: Resolve complete configured compiler or pinned public source
+        run: |
+          set -euo pipefail
+          if [[ -n "$ORESLANG_LLVM_COMPILER" || -n "$ORESLANG_LLVM_COMPILER_SHA256" || -n "$ORESLANG_LLVM_SOURCE_SHA" ]]; then
+            test -n "$ORESLANG_LLVM_COMPILER"
+            test -n "$ORESLANG_LLVM_COMPILER_SHA256"
+            test -n "$ORESLANG_LLVM_SOURCE_SHA"
+            echo 'COMPILER_MODE=configured'
+          else
+            export GIT_TERMINAL_PROMPT=0
+            git init "$RUNNER_TEMP/stategraph-llvm"
+            git -C "$RUNNER_TEMP/stategraph-llvm" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git "$PUBLIC_LLVM_HEAD"
+            git -C "$RUNNER_TEMP/stategraph-llvm" checkout --detach FETCH_HEAD
+            test "$(git -C "$RUNNER_TEMP/stategraph-llvm" rev-parse HEAD)" = "$PUBLIC_LLVM_HEAD"
+            test "$(git -C "$RUNNER_TEMP/stategraph-llvm" rev-parse 'HEAD^{tree}')" = "$PUBLIC_LLVM_TREE"
+            git -C "$RUNNER_TEMP/stategraph-llvm" log -1 --format='LLVM_SOURCE_HEAD_TREE %H %T'
+            cmake -G Ninja -S "$RUNNER_TEMP/stategraph-llvm" -B "$RUNNER_TEMP/stategraph-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+            cmake --build "$RUNNER_TEMP/stategraph-build" --target oreslang-llvmc --parallel 2
+            compiler="$RUNNER_TEMP/stategraph-build/oreslang-llvmc"
+            digest="$(sha256sum "$compiler" | cut -d' ' -f1)"
+            printf 'ORESLANG_LLVM_COMPILER=%s\nORESLANG_LLVM_COMPILER_SHA256=%s\nORESLANG_LLVM_SOURCE_SHA=%s\n' "$compiler" "$digest" "$PUBLIC_LLVM_HEAD" >> "$GITHUB_ENV"
+            echo 'COMPILER_MODE=pinned-public-source'
+          fi
       - name: Verify exact source and required native Wasm guest
-        env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          ORESLANG_LLVM_COMPILER: ${{ vars.ORESLANG_LLVM_COMPILER }}
-          ORESLANG_LLVM_COMPILER_SHA256: ${{ vars.ORESLANG_LLVM_COMPILER_SHA256 }}
-          ORESLANG_LLVM_SOURCE_SHA: ${{ vars.ORESLANG_LLVM_SOURCE_SHA }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           node scripts/stategraph-required-native.mjs
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
