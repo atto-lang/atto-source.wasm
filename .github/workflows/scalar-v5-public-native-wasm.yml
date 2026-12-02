@@ -8,6 +8,11 @@ on:
       - 'scripts/**'
       - 'src/**'
       - '.github/workflows/scalar-v5-public-native-wasm.yml'
+  push:
+    branches:
+      - 'test/scalar-v5-public-llvm-required-20261202'
+    paths:
+      - '.github/workflows/scalar-v5-public-native-wasm.yml'
 permissions:
   contents: read
 jobs:
@@ -17,12 +22,12 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
           submodules: false
       - name: Verify exact source and canonical inventory
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -50,7 +55,7 @@ jobs:
           cmake --build "$RUNNER_TEMP/scalar-v5-build" --target oreslang-llvmc --parallel 2
       - name: Execute all 24 real compiler cases and two inventory controls
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           export ORESLANG_LLVM_COMPILER="$RUNNER_TEMP/scalar-v5-build/oreslang-llvmc"
