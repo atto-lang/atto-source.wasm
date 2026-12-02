@@ -33,10 +33,10 @@ jobs:
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0
           git init "$RUNNER_TEMP/atto-llvm"
-          git -C "$RUNNER_TEMP/atto-llvm" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git 50e504f038be7fbe8567ffc3a270a4405a8832eb
+          git -C "$RUNNER_TEMP/atto-llvm" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git 05a09fc1f66b26ce890e14dd85369ed4e289c989
           git -C "$RUNNER_TEMP/atto-llvm" checkout --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/atto-llvm" rev-parse HEAD)" = "50e504f038be7fbe8567ffc3a270a4405a8832eb"
-          test "$(git -C "$RUNNER_TEMP/atto-llvm" rev-parse 'HEAD^{tree}')" = "e50df4ae9924afb9ba93fb8aa35dbd7d682cc89c"
+          test "$(git -C "$RUNNER_TEMP/atto-llvm" rev-parse HEAD)" = "05a09fc1f66b26ce890e14dd85369ed4e289c989"
+          test "$(git -C "$RUNNER_TEMP/atto-llvm" rev-parse 'HEAD^{tree}')" = "ac9083bd212aa2e000d0715c4dab6b80a5f4b22b"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
           cmake -G Ninja -S "$RUNNER_TEMP/atto-llvm" -B "$RUNNER_TEMP/atto-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
