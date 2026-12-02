@@ -78,3 +78,23 @@ test('escaped legacy line boundaries and real newlines deny infrastructure failu
      assert.equal(semanticCompilerRejection(new Error('command failed (/tmp/compiler-exact): invalid token'+separator+failure)),false);
  }
 });
+
+test('exact LLVM scalar type diagnostic is recognized without weakening infrastructure denial',()=>{
+ const diagnostic='oreslang-llvmc: arithmetic requires int, got bool at byte 35';
+ const wrap=s=>new Error('command failed (/tmp/compiler-exact): '+s);
+ assert.equal(semanticCompilerRejection(wrap(diagnostic)),true);
+ assert.equal(semanticCompilerRejection(wrap(diagnostic+'\n')),true);
+ assert.equal(semanticCompilerRejection(wrap(diagnostic+'\\n')),true);
+ assert.equal(semanticCompilerRejection(wrap(diagnostic.replace('bool','string'))),true);
+ for(const s of [
+   diagnostic.replace('oreslang-llvmc: ',''),
+   diagnostic.replace('bool','float'),
+   diagnostic.replace('35','-1'),
+   diagnostic+'\nspawn EACCES',
+   diagnostic+'\\nexit 124',
+   diagnostic+'\nout of memory',
+   diagnostic+'\nother failure',
+   'arithmetic requires int, got bool at byte 35'
+ ]) assert.equal(semanticCompilerRejection(wrap(s)),false,s);
+ assert.equal(semanticCompilerRejection(new Error('command failed (clang): '+diagnostic)),false);
+});
