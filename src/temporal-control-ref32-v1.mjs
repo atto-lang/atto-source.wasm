@@ -20,6 +20,9 @@ export class TemporalControlRef32Table {
     this.#require_open();
     if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > this.#budget - this.#used)
       throw new RangeError('E_TEMPORAL_BUDGET');
+    // Trusted single-agent synchronous path: reject full/exhausted slots
+    // before allocating backing bytes. issue() repeats its own admission check.
+    this.#table.require_issue_capacity();
     const slot = {bytes:new Uint8Array(bytes), ticket:null, readers:0, writer:false, draining:false};
     slot.ticket = this.#table.issue(slot);
     this.#slots.add(slot);

@@ -111,3 +111,36 @@ test('deterministic state-machine differential: 128 seeds × 80 transitions',()=
   assert.equal(checks,10240);assert.ok(accepts>0&&rejects>0);
   console.log('TEMPORAL_DIFFERENTIAL_PASS checks='+checks+' accepted='+accepts+' rejected='+rejects);
 });
+
+// A denied allocation must not even construct a backing buffer. This test
+// temporarily instruments the trusted host intrinsic, restoring it synchronously.
+test('slot capacity and generation exhaustion deny before backing allocation',()=>{
+  const original=globalThis.Uint8Array;
+  let constructions=0;
+  globalThis.Uint8Array=new Proxy(original,{construct(target,args,newTarget){
+    constructions++;
+    return Reflect.construct(target,args,newTarget);
+  }});
+  try {
+    const t=new T(1,8,2,2), first=t.allocate(1);
+    assert.equal(constructions,1);
+    const before=t.stats();
+    for(let i=0;i<128;i++)assert.throws(()=>t.allocate(1),/FULL/);
+    assert.equal(constructions,1);
+    assert.deepEqual(t.stats(),before);
+    const w=t.acquire(first,'write');t.write(w,0,77);t.destroy(first);
+    assert.throws(()=>t.allocate(1),/FULL/);
+    assert.equal(t.read(w,0),77);assert.equal(constructions,1);
+    t.release(w);
+    const fresh=t.allocate(1);
+    assert.equal(constructions,2);
+    const r=t.acquire(fresh,'read');assert.equal(t.read(r,0),0);t.release(r);
+    t.destroy(fresh);
+    for(let i=0;i<128;i++)assert.throws(()=>t.allocate(1),/FULL/);
+    assert.equal(constructions,2);
+    assert.deepEqual(t.stats(),state('open',0,0,0,0));
+    t.stop();
+    assert.throws(()=>t.allocate(1),/CLOSED/);assert.equal(constructions,2);
+    console.log('TEMPORAL_PREFLIGHT_PASS denied_before_allocation=258 backing_constructions=2');
+  } finally { globalThis.Uint8Array=original; }
+});
