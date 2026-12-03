@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {mkdtemp, writeFile, readFile, rm, stat, lstat, readdir, chmod} from "node:fs/promises";
+import {mkdtemp, writeFile, readFile, stat} from "node:fs/promises";
 import {join, resolve, isAbsolute} from "node:path";
 import {tmpdir} from "node:os";
 import {compileOresToWasm, readBoundedRegularFile} from "../scripts/compile-ores.mjs";
 import {readAtomicRelease} from "../scripts/atomic-release.mjs";
+import {cleanupRealCompilerWorkspace} from "../scripts/cleanup-real-compiler.mjs";
 
 const compiler = process.env.ORESLANG_LLVM_COMPILER;
 const binarySha = process.env.ORESLANG_LLVM_COMPILER_SHA256;
@@ -51,26 +52,7 @@ async function admitted(t) {
 }
 async function sourceFor(t, name, text) {
   const dir = await mkdtemp(join(tmpdir(), "atto-comma-lambda-wasm-"));
-  t.after(async () => {
-    // The publisher deliberately seals completed release directories (0500).
-    // Reopen only real directories in this test-owned private scratch tree.
-    const root = join(dir, name + ".wasm.releases");
-    const info = await lstat(root).catch(error => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
-    if (info) {
-      assert.ok(info.isDirectory() && !info.isSymbolicLink());
-      for (const entry of await readdir(root, {withFileTypes: true})) {
-        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-        const path = join(root, entry.name);
-        const child = await lstat(path);
-        assert.ok(child.isDirectory() && !child.isSymbolicLink());
-        await chmod(path, 0o700);
-      }
-    }
-    await rm(dir, {recursive: true, force: true});
-  });
+  t.after(() => cleanupRealCompilerWorkspace(dir));
   const source = join(dir, name + ".atto");
   const output = join(dir, name + ".wasm");
   await writeFile(source, text, "utf8");
