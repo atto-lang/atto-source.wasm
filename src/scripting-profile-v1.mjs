@@ -28,6 +28,19 @@ export class ScriptError extends Error {
 const HOST_MODULE = 'atto_host';
 const FUEL_EXPORT = '__atto_fuel';
 const MAX_MODULE_BYTES = 8 * 1024 * 1024;
+const MAX_FUEL = (1n << 63n) - 1n;
+
+function requireFuel(budget) {
+  if (typeof budget !== 'bigint' || budget < 0n || budget > MAX_FUEL) {
+    throw new TypeError('fuel must be a non-negative signed i64 bigint');
+  }
+}
+
+function requireMemoryLimit(pages) {
+  if (!Number.isInteger(pages) || pages < 0 || pages > 65536) {
+    throw new TypeError('maxMemoryPages must be an integer in [0, 65536]');
+  }
+}
 const VALTYPES = new Map([[0x7f, 'i32'], [0x7e, 'i64'], [0x7d, 'f32'], [0x7c, 'f64'], [0x7b, 'v128'], [0x70, 'funcref'], [0x6f, 'externref']]);
 
 // ---------- LEB128 ----------
@@ -41,7 +54,7 @@ class Reader {
     let result = 0, shift = 0, byte;
     do {
       byte = this.byte();
-      if (shift === 28 && (byte & 0x70) !== 0) throw new ScriptError('E_SCRIPT_MALFORMED', 'u32 LEB overflow');
+      if (shift === 28 && (byte & 0xf0) !== 0) throw new ScriptError('E_SCRIPT_MALFORMED', 'u32 LEB overflow');
       result |= (byte & 0x7f) << shift;
       shift += 7;
     } while (byte & 0x80);
@@ -189,6 +202,7 @@ function section(id, payload) { return [id, ...uleb(payload.length), ...payload]
  * instrumented bytes plus metadata. Pure: never instantiates the guest.
  */
 export function prepareScript(input, { grants = {}, maxMemoryPages = 16 } = {}) {
+  requireMemoryLimit(maxMemoryPages);
   const bytes = input instanceof Uint8Array ? new Uint8Array(input) : new Uint8Array(input ?? []);
   if (bytes.length > MAX_MODULE_BYTES) throw new ScriptError('E_SCRIPT_BUDGET', 'module exceeds 8 MiB');
   const sections = readSections(bytes);
@@ -280,12 +294,19 @@ export function prepareScript(input, { grants = {}, maxMemoryPages = 16 } = {}) 
     const bodies = [];
     for (let n = 0; n < count; n++) {
       const size = r.u32();
-      const body = instrumentBody(bytes, r.pos, r.pos + size, fuelGlobal);
-      r.skip(size);
+      const start = r.pos;
+      r.skip(size); // bound the entire function to its original code section
+      const body = instrumentBody(bytes, start, r.pos, fuelGlobal);
       bodies.push(...uleb(body.length), ...body);
     }
     newCode = [...uleb(count), ...bodies];
   }
+
+  // Validate the ORIGINAL index space before publishing any rewritten code.
+  // Otherwise a formerly invalid global.get/set could become valid when the
+  // injected fuel global is appended, allowing the guest to forge its budget.
+  // Keep profile-specific rejection diagnostics from the policy scan above.
+  if (!WebAssembly.validate(bytes)) throw new ScriptError('E_SCRIPT_MALFORMED', 'original module failed validation');
 
   // Re-emit in canonical order, inserting global/export sections if absent.
   const out = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
@@ -317,6 +338,8 @@ export function prepareScript(input, { grants = {}, maxMemoryPages = 16 } = {}) 
 
 /** Embedder entry point. */
 export function createScriptHost({ grants = {}, maxMemoryPages = 16, defaultFuel = 1_000_000n } = {}) {
+  requireFuel(defaultFuel);
+  requireMemoryLimit(maxMemoryPages);
   for (const [name, g] of Object.entries(grants)) {
     if (typeof g?.fn !== 'function') throw new TypeError(`grant ${name} needs fn`);
   }
@@ -346,7 +369,7 @@ export function createScriptHost({ grants = {}, maxMemoryPages = 16, defaultFuel
         call(name, args = [], { fuel: budget = defaultFuel } = {}) {
           if (!prepared.callable.includes(name)) throw new ScriptError('E_SCRIPT_EXPORT', `no callable i64 export ${name}`);
           if (active || reentered) throw new ScriptError('E_SCRIPT_REENTRY', 'script is already running');
-          if (typeof budget !== 'bigint' || budget < 0n) throw new TypeError('fuel must be a non-negative bigint');
+          requireFuel(budget); // WebAssembly.Global would silently wrap oversized BigInts.
           fuel.value = budget;
           active = true;
           try {

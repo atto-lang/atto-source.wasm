@@ -71,3 +71,20 @@ test('retirement between commitment and readiness cannot publish a fresh success
  owners.retire(a);assert.equal((await h.admitted).code,'STALE_OWNER');assert.equal(h.cancel(),false);
  await q.seal();
 });
+
+test('both host variants match UTF-8 quota and allocation-light admission',async()=>{
+ const modules=await Promise.all([import('../src/buffered-stdio-host.mjs'),import('../runtime/buffered-stdio-host.mjs')]);
+ const encoder=new TextEncoder();
+ for(const {boundedUtf8Bytes,BufferedStdioHost:Host} of modules){
+  for(let cp=0;cp<=0x10ffff;cp++){
+   if(cp>=0xd800&&cp<=0xdfff)continue;
+   const s=String.fromCodePoint(cp);assert.equal(boundedUtf8Bytes(s),encoder.encode(s).length);
+  }
+  assert.equal(boundedUtf8Bytes(String.fromCharCode(0xd800)),-1);
+  const q=new Host(()=>{},1,8);
+  assert.equal(q.tryAdmitImmediate('😀😀').ok,true);
+  assert.equal(q.tryAdmitImmediate('x'),null);
+  assert.equal(q.tryAdmitImmediate('😀😀😀').code,'OVERSIZE');
+  assert.equal((await q.seal()).ok,true);
+ }
+});

@@ -66,3 +66,7 @@ script.call('on_event', [7n], { fuel: 10_000n });
 3. The same profile on the native backends (Cranelift/LLVM) with an
    identical fuel model, so script costs are portable.
 4. A per-capability fuel price set by the embedder.
+
+### Fuel authority hardening
+
+Each admitted host invocation must use a bigint in the nonnegative signed i64 range (0 through 2^63 - 1); oversized values are rejected rather than silently wrapped by the Wasm global assignment. The original module must validate before rewritten bytes are published, so previously invalid global indices cannot acquire access to the injected metering global. Code-body lengths are bounded by their original section. Invalid memory-limit configuration fails closed. Fuel is **per invocation**, not a lifetime actor quota; host capability duration, dynamic instruction costs (including bulk operations), OS isolation, and cross-invocation lifetime accounting require separate controls. No parity or production-isolation claim follows from this opt-in profile alone.

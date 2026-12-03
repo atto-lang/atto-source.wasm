@@ -133,3 +133,41 @@ test('instrumentation preserves the rest of the module and reserves the fuel exp
   const clash = module({ types: [fn([], [])], funcs: [0], exports: [['__atto_fuel', 0]], codes: [body([], [])] });
   assert.equal(await code(() => prepareScript(clash)), 'E_SCRIPT_MALFORMED');
 });
+
+test('signed i64 fuel admission is exact and rejects wrapping budgets before execution', async () => {
+  const host = createScriptHost();
+  const sum = await host.load(SUM);
+  assert.equal(await code(() => sum.call('sum', [3n], { fuel: 0n })), 'E_SCRIPT_FUEL');
+  assert.equal(await code(() => sum.call('sum', [3n], { fuel: 3n })), 'E_SCRIPT_FUEL');
+  assert.deepEqual(sum.call('sum', [3n], { fuel: 4n }), { value: 6n, fuelUsed: 4n });
+  assert.deepEqual(sum.call('sum', [3n], { fuel: (1n << 63n) - 1n }), { value: 6n, fuelUsed: 4n });
+  for (const fuel of [-1n, 1n << 63n, 1n << 64n, (1n << 64n) + 4n, 4, NaN]) {
+    assert.throws(() => sum.call('sum', [3n], { fuel }), TypeError);
+    assert.throws(() => createScriptHost({ defaultFuel: fuel }), TypeError);
+  }
+  assert.deepEqual(sum.call('sum', [3n], { fuel: 4n }), { value: 6n, fuelUsed: 4n });
+});
+
+test('invalid guest global indices cannot become valid fuel reads or writes after rewriting', async () => {
+  for (const instructions of [
+    [0x23, 0x00, 0x1a],       // global.get 0; drop
+    [0x42, 0x7f, 0x24, 0x00], // i64.const -1; global.set 0
+  ]) {
+    const forged = module({ types: [fn([], [])], funcs: [0], exports: [['forge', 0]], codes: [body([], instructions)] });
+    assert.equal(WebAssembly.validate(forged), false, 'invalid before adding a global');
+    assert.equal(await code(() => prepareScript(forged)), 'E_SCRIPT_MALFORMED');
+    assert.equal(await code(() => createScriptHost().load(forged)), 'E_SCRIPT_MALFORMED');
+  }
+});
+
+test('invalid memory limit configuration fails closed', () => {
+  for (const maxMemoryPages of [NaN, Infinity, -1, 1.5, 65537, '16']) {
+    assert.throws(() => prepareScript(SUM, { maxMemoryPages }), TypeError);
+    assert.throws(() => createScriptHost({ maxMemoryPages }), TypeError);
+  }
+});
+
+test('code body lengths cannot escape the original code section', async () => {
+  const malformed = module({ types: [fn([], [])], funcs: [0], codes: [[100, 0, 0x0b]] });
+  assert.equal(await code(() => prepareScript(malformed)), 'E_SCRIPT_MALFORMED');
+});

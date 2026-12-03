@@ -38,3 +38,31 @@ test('abort terminal admission and prevent new writes',async()=>{
  assert.equal(q.accounting.acceptedBytes,1);assert.equal((await q.seal()).code,'ABORTED');
  release.open();await q.quiescence;assert.equal(q.accounting.acceptedBytes,0);
 });
+
+test('trusted fast admission preserves pending FIFO and consumes no receipt',async()=>{
+ const entered=gate(),release=gate(),out=[];
+ const q=new TenantStdioAdmission(async s=>{entered.open();await release.promise;out.push(s);},2,8,1,8);
+ assert.equal(q.tryAdmitImmediate(0,1,'x').code,'STALE');
+ assert.equal(q.tryAdmitImmediate(1,1,'').ok,true);await entered.promise;
+ assert.equal(q.tryAdmitImmediate(1,1,'').ok,true);
+ assert.equal(q.retainedReceipts,0);
+ assert.equal(q.tryAdmitImmediate(1,2,'B'),null);
+ const b=q.admit(1,2,'B').ticket;
+ assert.equal(q.tryAdmitImmediate(1,1,'C'),null);
+ assert.equal(q.retainedReceipts,1);
+ release.open();
+ // Wait until the owned pending write is accepted, not until seal revokes it.
+ for(let i=0;i<100&&q.accounting.pendingRecords;i++)await new Promise(r=>setTimeout(r,1));
+ assert.equal(q.takeReady(1,2,b).ok,true);
+ assert.equal((await q.seal()).ok,true);
+ assert.deepEqual(out,['','','B']);
+ assert.equal(q.tryAdmitImmediate(1,2,'x').code,'CLOSED');
+});
+test('fast-path abort retains physical charge until sink exit',async()=>{
+ const entered=gate(),release=gate();const q=new TenantStdioAdmission(async()=>{entered.open();await release.promise;},1,8,1,8);
+ assert.equal(q.tryAdmitImmediate(1,1,'é').ok,true);await entered.promise;
+ assert.equal(q.abort(),true);assert.equal(q.accounting.acceptedBytes,2);
+ assert.equal((await q.seal()).code,'ABORTED');let exited=false;
+ void q.quiescence.then(()=>{exited=true;});await tick();assert.equal(exited,false);
+ release.open();await q.quiescence;assert.equal(q.accounting.acceptedBytes,0);
+});
