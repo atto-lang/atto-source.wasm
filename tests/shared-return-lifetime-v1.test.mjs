@@ -48,3 +48,27 @@ test('bit 63, immutable outputs, malformed precedence and sparse inputs',()=>{
   assert.throws(()=>solve(1,1,Array(1),0,[0],[],[0n],[1n],0n),RangeError);
   assert.throws(()=>solve(1,1,[0],0,[0],[Array(2)],[0n],[1n],0n),RangeError);
 });
+
+test('full-width 64-origin chain, dense bounds and admission limits',()=>{
+  const slots=Array.from({length:64},(_,i)=>i), zero=slots.map(()=>0n), full=(1n<<64n)-1n;
+  const allowed=slots.map(()=>full), chain=slots.slice(0,63).map(i=>[i,i+1]);
+  const good=uses=>({status:'ACCEPTED',regions:slots.map(()=>uses),originSlots:full});
+  const deny=status=>({status,regions:[],originSlots:0n});
+  let cases=0;
+  for(const p of slots){
+    const use=1n<<BigInt(p);
+    for(const edges of [chain,[...chain].reverse()]){
+      assert.deepEqual(solve(64,64,slots,63,slots,edges,zero,allowed,use),good(use));cases++;
+    }
+    assert.deepEqual(solve(64,64,slots,63,slots,chain.filter((_,i)=>i!==31),zero,allowed,use),deny('UNPROVEN_ORIGIN'));cases++;
+    const restricted=[...allowed];restricted[0]=full^use;
+    assert.deepEqual(solve(64,64,slots,63,slots,chain,zero,restricted,use),deny('INFEASIBLE'));cases++;
+  }
+  const dense=slots.flatMap(a=>slots.map(b=>[a,b]));
+  assert.equal(dense.length,4096);
+  assert.deepEqual(solve(64,64,slots,63,slots,dense,zero,allowed,full),good(full));cases++;
+  assert.throws(()=>solve(64,64,slots,63,slots,[...dense,[0,0]],zero,allowed,full),/E_LIFETIME_REGION_INPUT/);cases++;
+  assert.throws(()=>solve(64,64,slots,63,[...slots.slice(0,63),0],chain,zero,allowed,full),/E_LIFETIME_REGION_INPUT/);cases++;
+  assert.equal(cases,259);
+  console.log('SHARED_RETURN_FULL_WIDTH_PASS cases=259 accepted=129 unproven=64 infeasible=64 malformed=2');
+});
