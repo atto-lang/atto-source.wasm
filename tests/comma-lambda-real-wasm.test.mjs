@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {mkdtemp, writeFile, readFile, rm, stat} from "node:fs/promises";
+import {mkdtemp, writeFile, readFile, stat} from "node:fs/promises";
 import {join, resolve, isAbsolute} from "node:path";
 import {tmpdir} from "node:os";
 import {compileOresToWasm, readBoundedRegularFile} from "../scripts/compile-ores.mjs";
 import {readAtomicRelease} from "../scripts/atomic-release.mjs";
+import {cleanupRealCompilerWorkspace} from "../scripts/cleanup-real-compiler.mjs";
 
 const compiler = process.env.ORESLANG_LLVM_COMPILER;
 const binarySha = process.env.ORESLANG_LLVM_COMPILER_SHA256;
@@ -51,7 +52,7 @@ async function admitted(t) {
 }
 async function sourceFor(t, name, text) {
   const dir = await mkdtemp(join(tmpdir(), "atto-comma-lambda-wasm-"));
-  t.after(() => rm(dir, {recursive: true, force: true}));
+  t.after(() => cleanupRealCompilerWorkspace(dir));
   const source = join(dir, name + ".atto");
   const output = join(dir, name + ".wasm");
   await writeFile(source, text, "utf8");
