@@ -9,7 +9,15 @@ test('identity, cleanup, exceptional edges, loops and malformed inputs',()=>{
   const b=plan(2,[n('acquireW',0,e(1),e(2,'exception')),n('read',0,e(3)),n('pure',undefined,e(3)),n('write',0)]);
   assert.equal(b[1].omit,true);assert.equal(b[3].omit,false);
   const c=plan(2,[n('acquireW',0,e(1)),n('read',0,e(2),e(2,'exception')),n('read',0,e(1))]);
-  assert.equal(c[1].omit,false);assert.equal(c[2].omit,false);
+  // The exceptional edge kills authority at node 2. A successful checked read
+  // at node 2 re-establishes read authority on its normal back-edge to node 1.
+  assert.equal(c[1].omit,true);assert.equal(c[2].omit,false);
+  // A pure back-edge after an exception cannot establish fresh authority.
+  const forgotten=plan(2,[n('acquireW',0,e(1)),n('read',0,e(2),e(2,'exception')),n('pure',undefined,e(1))]);
+  assert.equal(forgotten[1].omit,false);assert.equal(forgotten[2].facts,0);
+  // Checked read re-establishes only read, never write authority.
+  const noWrite=plan(2,[n('acquireW',0,e(1)),n('write',0,e(2),e(2,'exception')),n('read',0,e(1))]);
+  assert.equal(noWrite[1].omit,false);assert.equal(noWrite[2].omit,false);
   const d=plan(8,[n('acquireW',7,e(1)),n('read',7),n('write',7)]);
   assert.equal(d[1].facts,49152);assert.equal(d[1].omit,true);assert.equal(d[2].facts,null);
   for(const [count,graph] of [[0,[n('pure')]], [9,[n('pure')]], [2,[]],[2,Array(1)],[2,[n('read',2)]],[2,[n('unknown',0)]],[2,[n('read',0,e(2))]],[2,[n('read',0,e(0,'bogus'))]],[2,[n('read',0,e(0),e(0))]]])assert.throws(()=>plan(count,graph),/E_TEMPORAL_CFG_V2_INPUT/);
