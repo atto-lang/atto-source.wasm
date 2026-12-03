@@ -54,6 +54,6 @@ test('exhaustive two-node mixed normal/exception edges and two identities',()=>{
       }
     }
   }
-  assert.equal(graphs,50176);assert.ok(omitted>0&&retained>0&&exceptionEdges>0);
+  assert.deepEqual({graphs,states,checks,omitted,retained,exceptionEdges},{graphs:50176,states:768384,checks:218880,omitted:1344,retained:217536,exceptionEdges:779328});
   console.log('TEMPORAL_IDENTITY_V2_PASS '+JSON.stringify({graphs,states,checks,omitted,retained,exceptionEdges}));
 });
