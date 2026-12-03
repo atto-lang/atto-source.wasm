@@ -7,10 +7,14 @@ import {createHash} from 'node:crypto';
 const [compiler,sha,fixtureDir]=process.argv.slice(2);
 assert.match(sha??'',/^[a-f0-9]{64}$/);assert.ok(compiler&&fixtureDir);
 const digest=b=>createHash('sha256').update(b).digest('hex');
+const root=resolve(fixtureDir),manifestBytes=readFileSync(join(root,'manifest.json'));
+const manifestBlob=createHash('sha1').update('blob '+manifestBytes.length+'\0').update(manifestBytes).digest('hex');
+assert.equal(manifestBlob,'0fa88805ab0d5a84046a2fee1d5dec70e7cb526e','shared sequence manifest mismatch');
+const manifest=JSON.parse(manifestBytes.toString('utf8'));assert.equal(manifest.cases.length,12);
+
 const bytes=readFileSync(compiler);assert.equal(digest(bytes),sha);
 const mod=new WebAssembly.Module(bytes);assert.deepEqual(WebAssembly.Module.imports(mod),[]);
 const api=new WebAssembly.Instance(mod,{}).exports;assert.equal(api.abi_version(),2);
-const root=resolve(fixtureDir),manifest=JSON.parse(readFileSync(join(root,'manifest.json'),'utf8'));assert.equal(manifest.cases.length,12);
 const inputs=[...Array.from({length:41},(_,i)=>BigInt(i-20)),-9223372036854775808n,-4294967296n,-2147483649n,-256n,255n,256n,2147483648n,4294967296n,9223372036854775807n];
 function compile(source){
  const ptr=api.input_ptr(),mem=new Uint8Array(api.memory.buffer);
