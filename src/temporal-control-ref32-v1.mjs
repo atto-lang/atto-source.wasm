@@ -47,6 +47,26 @@ export class TemporalControlRef32Table {
     this.#active++;
     return lease;
   }
+  // Synchronous host lexical loan scope. The body receives a restricted
+  // revocable view, not the raw ticket or lease; no cleanup on a later turn.
+  // Async/thenable results are rejected; already scheduled code cannot use
+  // the view after this call returns. Trusted host callbacks only.
+  with_loan(ticket, mode, body) {
+    if (typeof body !== 'function') throw new TypeError('E_TEMPORAL_BODY');
+    const lease = this.acquire(ticket, mode);
+    try {
+      const view = Object.freeze({
+        read: offset => this.read(lease, offset),
+        write: (offset, byte) => this.write(lease, offset, byte)
+      });
+      const result = body(view);
+      if (result !== null && (typeof result === 'object' || typeof result === 'function') &&
+          typeof result.then === 'function') throw new TypeError('E_TEMPORAL_ASYNC_SCOPE');
+      return result;
+    } finally {
+      this.release(lease);
+    }
+  }
   #lease(lease) {
     const record = this.#leases.get(lease);
     if (record === undefined) throw new RangeError('E_TEMPORAL_AUTHORITY');
