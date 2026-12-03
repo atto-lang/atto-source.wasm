@@ -1,0 +1,52 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {isAbsolute} from 'node:path';
+import {createCompiler,verifyCompilerBytes} from '../src/canonical-browser-compiler.mjs';
+import {BufferedStdioHost} from '../src/buffered-stdio-host.mjs';
+
+const head='4baf59f343713b0f8bd99a827c92356a464fdcdc';
+const tree='59021a2e3175e67da0dbc1c995356b640f0a4159';
+const required=process.env.ATTO_STATIC_STDIO_BROWSER_REQUIRED==='1';
+const wrap=body=>'pub fnc main(): int { '+body+' return 7; }';
+test('pinned real browser compiler emits exact static stdio guest records',{skip:!required},async()=>{
+  const root=process.env.ATTO_BROWSER_SOURCE_ROOT,file=process.env.ATTO_BROWSER_COMPILER,digest=process.env.ATTO_BROWSER_COMPILER_SHA256;
+  assert.ok(root&&isAbsolute(root)&&file&&isAbsolute(file));
+  assert.match(digest??'',/^[a-f0-9]{64}$/);
+  const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8',timeout:10000}).trim();
+  assert.equal(git('rev-parse','HEAD'),head);assert.equal(git('rev-parse','HEAD^{tree}'),tree);
+  assert.equal(git('status','--porcelain','--untracked-files=no'),'');
+  const bytes=await readFile(file);assert.equal(createHash('sha256').update(bytes).digest('hex'),digest);
+  await verifyCompilerBytes(bytes,digest,bytes.length);
+  const compiler=await createCompiler(bytes);
+  const source=wrap('stdio.print("a",42,true);stdio.println("a",42,true);stdio.log("a",42,true);stdio.print();stdio.println();stdio.log();stdio.log("a","","b");stdio.log(-9223372036854775808,9223372036854775807);');
+  const expected=['a42true','a42true\n','a 42 true\n','','\n','\n','a  b\n','-9223372036854775808 9223372036854775807\n'];
+  const run=async()=>{
+    const compiled=compiler.compile(source);assert.equal(compiled.ok,true,JSON.stringify(compiled.diagnostics));
+    const mod=new WebAssembly.Module(compiled.wasm);
+    assert.deepEqual(WebAssembly.Module.imports(mod).map(i=>i.module+'.'+i.name),['atto.print_str']);
+    const records=[],delivered=[];let instance;
+    const queue=new BufferedStdioHost(async s=>{delivered.push(s);},8,256,8,256);
+    const decoder=new TextDecoder('utf-8',{fatal:true});
+    instance=new WebAssembly.Instance(mod,{atto:{print_str(ptr,len){
+      const memory=instance.exports.memory.buffer;
+      assert.ok(Number.isInteger(ptr)&&Number.isInteger(len)&&ptr>=0&&len>=0&&ptr<=memory.byteLength&&len<=memory.byteLength-ptr);
+      const text=decoder.decode(new Uint8Array(memory,ptr,len));records.push(text);
+      // Synchronous callback is admitted only when capacity is available.
+      // No asynchronous guest parking claim; pressure fails closed.
+      if(text!=='')assert.equal(queue.tryAdmitImmediate(text)?.ok,true);
+    }}});
+    assert.equal(instance.exports.main(),7n);
+    assert.deepEqual(records,expected);
+    assert.equal((await queue.seal()).ok,true);await queue.quiescence;
+    assert.deepEqual(delivered,expected.filter(s=>s!==''));
+    assert.deepEqual(queue.accounting,{acceptedRecords:0,acceptedBytes:0,pendingRecords:0,pendingBytes:0});
+  };
+  await run();
+  for(const body of ['stdio.log(1+2);','stdio.log('+Array(33).fill('1').join(',')+');','stdio.log(9223372036854775808);']){
+    const r=compiler.compile(wrap(body));assert.equal(r.ok,false);assert.equal('wasm' in r,false);await run();
+  }
+  console.log('BROWSER_STATIC_STDIO_RECEIPT',JSON.stringify({head,tree,digest,positive:4,negative:3,recordCallbacks:32,deliveredRecords:28}));
+});
