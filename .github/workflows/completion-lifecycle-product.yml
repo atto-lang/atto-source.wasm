@@ -1,0 +1,29 @@
+name: Actual completion lifecycle product
+on:
+  pull_request:
+    paths: ['tests/pinned-continuation-lifecycle-product.mjs','src/pinned-continuation-gate.mjs','.github/workflows/completion-lifecycle-product.yml']
+permissions:
+  contents: read
+jobs:
+  product:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact actual lifecycle differential and regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/pinned-continuation-gate.mjs)" = 08c6c4a940c9c0fae8c996c4597c86003f49d4c0
+          test "$(git hash-object tests/pinned-continuation-lifecycle-product.mjs)" = cac38a9c45e267f3fff2aca4fbcdbd36c4326e83
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node tests/pinned-continuation-lifecycle-product.mjs
+          node --test tests/pinned-continuation-gate.test.mjs tests/pinned-continuation-terminal-loan-fence-20261105.test.mjs
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
