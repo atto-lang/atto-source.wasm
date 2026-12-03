@@ -61,12 +61,18 @@ export class ScopedControlRef32Table {
     this.#capacity = capacity;
     this.#generation_limit = generation_limit;
   }
-  issue(value) {
+  // Read-only preflight for trusted single-agent callers that must reserve
+  // allocation capacity before constructing an expensive backing value.
+  require_issue_capacity() {
     if (this.#retired) throw new RangeError('E_CONTROL_REF32_RETIRED');
+    if (!this.#free.length && this.#slots.length >= this.#capacity)
+      throw new RangeError('E_CONTROL_REF32_FULL');
+  }
+  issue(value) {
+    this.require_issue_capacity();
     let index;
     if (this.#free.length) index = this.#free.pop();
     else {
-      if (this.#slots.length >= this.#capacity) throw new RangeError('E_CONTROL_REF32_FULL');
       index = this.#slots.length;
       this.#slots.push({generation:1, ticket:null, value:undefined});
     }
