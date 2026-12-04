@@ -1,0 +1,30 @@
+name: Durable queue failure-atomic accounting
+on:
+  pull_request:
+    paths: ['aot-host/run/src/durable_lock_queues.rs','.github/workflows/durable-queue-accounting.yml']
+  push:
+    branches: [main]
+    paths: ['aot-host/run/src/durable_lock_queues.rs','.github/workflows/durable-queue-accounting.yml']
+permissions:
+  contents: read
+jobs:
+  native-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Standalone native host tests with overflow checks
+        run: |
+          set -euo pipefail
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version
+          for opt in 0 3; do
+            rustc --edition=2021 --test -D warnings -C overflow-checks=yes -C opt-level="$opt" aot-host/run/src/durable_lock_queues.rs -o "$RUNNER_TEMP/queue-$opt"
+            "$RUNNER_TEMP/queue-$opt" --nocapture | tee "$RUNNER_TEMP/queue-$opt.log"
+            grep -F '4 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/queue-$opt.log"
+          done
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
