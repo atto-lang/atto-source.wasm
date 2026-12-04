@@ -24,7 +24,7 @@ jobs:
           for opt in 0 3; do
             rustc --edition=2021 --test -D warnings -C overflow-checks=yes -C opt-level="$opt" aot-host/run/src/durable_lock_queues.rs -o "$RUNNER_TEMP/queue-$opt"
             "$RUNNER_TEMP/queue-$opt" --nocapture | tee "$RUNNER_TEMP/queue-$opt.log"
-            grep -F '4 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/queue-$opt.log"
+            grep -F '7 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/queue-$opt.log"
           done
           git diff --exit-code HEAD
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
