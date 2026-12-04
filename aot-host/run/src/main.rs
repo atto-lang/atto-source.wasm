@@ -238,6 +238,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   if registry.active_tenants()!=0 {
    return Err("completion receipt smoke leaked tenant Stores".into());
   }
+  registry.verify_dual_obligation_lifecycle(fuel)?;
   println!("wasmtime_tenant_fuel_starvation=ok");
   return Ok(());
  }
