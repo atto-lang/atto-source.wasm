@@ -105,3 +105,34 @@ test("trapped worker retires its own tenant before replacement and preserves pee
   foreignVm.beginShutdown(foreign);foreignVm.completeShutdown(foreign);foreignVm.destroy(foreign);
   console.log("TENANT_TRAP_INCARNATION_PASS cycles=8");
 });
+
+test("isolate authority rejection never reads caller-owned properties", async () => {
+  const vm = new OresVM({maxTenants: 2, maxWorkers: 1});
+  const live = vm.createIsolate({tenantId:"same"});
+  const other = new OresVM({maxTenants: 1, maxWorkers: 1});
+  const foreign = other.createIsolate({tenantId:"same"});
+  let reads = 0;
+  const poison = () => { reads++; throw Error("unexpected authority property read"); };
+  const accessor = {get tenantId(){return poison();}, get generation(){return poison();}};
+  const proxy = new Proxy(live, {get(){return poison();}, getPrototypeOf(){return poison();}});
+  const revocable = Proxy.revocable(live, {}); revocable.revoke();
+  vm.start(live);
+  const before = vm.snapshot(live);
+  for (const forged of [accessor, proxy, revocable.proxy, {...live}, foreign, Object.create(live)]) {
+    for (const op of ["start","beginShutdown","completeShutdown","destroy","snapshot"]) {
+      assert.throws(() => vm[op](forged), /stale or foreign isolate handle/);
+    }
+    await assert.rejects(vm.runGuest(forged, PURE_CORE), /stale or foreign isolate handle/);
+    assert.deepEqual(vm.snapshot(live), before);
+  }
+  assert.equal(reads, 0);
+  assert.equal((await vm.runGuest(live, PURE_CORE)).value, 42n);
+  vm.beginShutdown(live); vm.completeShutdown(live); vm.destroy(live);
+  const fresh = vm.createIsolate({tenantId:"same"});
+  assert.notEqual(fresh.generation,live.generation);
+  assert.throws(() => vm.snapshot(live), /stale or foreign/);
+  vm.start(fresh);
+  assert.equal((await vm.runGuest(fresh,PURE_CORE)).value,42n);
+  vm.beginShutdown(fresh); vm.completeShutdown(fresh); vm.destroy(fresh);
+  other.beginShutdown(foreign); other.completeShutdown(foreign); other.destroy(foreign);
+});
