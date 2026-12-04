@@ -1,0 +1,3 @@
+## Checked Rust-hosted browser declarations
+
+`await compiler.indexFacts(source, logicalUnit)` uses optional `compile_index_facts_v1` on the loaded compiler Wasm. It validates the combined UTF-8 source/unit transport, snapshots the returned bytes before asynchronous SHA-256 computation, refuses missing ABI or failed compilation, and compares the exact source hash and producer identity. The compiler remains `atto-source.rs` running within the Wasm host; no independent parser, full semantic fact admission, or native AOT proof is claimed. Load the compiler using the existing integrity/trust gate. Old binaries without the additive ABI fail closed. The mandatory real test is `node tests/real-browser-index-facts-v1.mjs COMPILER.wasm ATTOC`.
