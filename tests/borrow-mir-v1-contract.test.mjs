@@ -425,3 +425,39 @@ test('protocol helpers preserve core two-reader, exclusive-writer and post-loan 
   assert.equal(semantics(accept.graph), 'accept');
   assert.throws(() => semantics(reject.graph), /E_BORROW_CONFLICT/);
 });
+
+test('bounded exhaustive protocol loan ordering agrees with independent interval oracle', () => {
+  const ops = [
+    {op:'Borrow', owner:1, loan:10, kind:'Shared'},
+    {op:'Borrow', owner:1, loan:11, kind:'Shared'},
+    {op:'Borrow', owner:1, loan:12, kind:'Mutable'},
+    {op:'EndBorrow', loan:10}, {op:'EndBorrow', loan:11},
+    {op:'EndBorrow', loan:12}, {op:'Move', from:1, into:2}
+  ];
+  let checked=0, accepted=0;
+  function visit(order, remaining) {
+    if (remaining.length) {
+      for (let i=0;i<remaining.length;i++)
+        visit([...order,remaining[i]],remaining.filter((_,j)=>i!==j));
+      return;
+    }
+    // Independent interval constraints: opens precede closes, the writer
+    // cannot overlap either reader, and ownership transfer follows all closes.
+    const p=ops.map((_,i)=>order.indexOf(i));
+    const expected=p[0]<p[3]&&p[1]<p[4]&&p[2]<p[5]&&
+      (p[3]<p[2]||p[5]<p[0])&&(p[4]<p[2]||p[5]<p[1])&&
+      p[3]<p[6]&&p[4]<p[6]&&p[5]<p[6];
+    const graph={entry:0,blocks:[{id:0,ops:[
+      {op:'Init',owner:1,copy:false,send:false},
+      ...order.map(i=>ops[i]),{op:'Read',owner:2},{op:'Return'}
+    ],successors:[]}]};
+    let observed=false;
+    try { observed=semantics(graph)==='accept'; }
+    catch(e) { assert.match(e.message,/^E_(?:BORROW_CONFLICT|UNKNOWN_LOAN|USE_AFTER_MOVE_OR_DROP|LOAN_ESCAPE)$/); }
+    assert.equal(observed,expected,order.join(','));
+    checked++;if(observed)accepted++;
+  }
+  visit([],ops.map((_,i)=>i));
+  assert.equal(checked,5040);assert.equal(accepted,14);
+  console.log('BORROW_PROTOCOL_ORDER_MODEL_PASS schedules=5040 accepted=14 rejected=5026 scope=HOST_ONLY');
+});

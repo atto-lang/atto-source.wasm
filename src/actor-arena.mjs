@@ -286,9 +286,19 @@ export class ActorArena {
       append(segment);
     }
     if (!inserted) append(entry);
+    // A coalesced free suffix touching the high-water mark is contiguous
+    // with the unused page tail. Reclaim it during planning, not before
+    // scrubbing and invalidating the dropped handle.
+    let nextTop = this.#persistentTop;
+    const last = planned[planned.length - 1];
+    if (last.offset + last.length === nextTop) {
+      nextTop = last.offset;
+      trustedApply(trustedArrayPop, planned, []);
+    }
     scrub(this.#bytes(), entry.offset, entry.offset + entry.length);
     trustedApply(trustedWeakMapDelete, this.#handles, [handle]);
     --this.#persistentCount;
+    this.#persistentTop = nextTop;
     this.#freePersistent = planned;
   }
 
