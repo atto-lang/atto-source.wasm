@@ -21,6 +21,12 @@ const cases=[
  ['grouping','(2 + 3) * 4',20n],
  ['subtraction','50 - 8',42n]
 ];
+if(process.env.ATTO_I64_BOUNDARY==='1') cases.push(
+ ['i64-max','9223372036854775806 + 1',9223372036854775807n],
+ ['i64-min','(0 - 9223372036854775807) - 1',-9223372036854775808n],
+ ['above-js-safe','9007199254740992 + 1',9007199254740993n],
+ ['wide-product','3037000499 * 3037000499',9223372030926249001n]
+);
 try {
  const pinned=join(dir,'llvm');await writeFile(pinned,bytes,{flag:'wx',mode:0o500});
  const build=(source,output)=>compileOresToWasm({compiler:pinned,compilerSha256:digest,source,output,environment:'browser',publication:'atomic'});
@@ -46,5 +52,5 @@ try {
  }
  assert.equal(sha(await readFile(pinned)),digest);
  assert.equal(sha(await readFile(compiler)),digest);
- console.log('COMMON_SCALAR_CORE_HOST_PASS positives=4 negatives=2');
+ console.log('COMMON_SCALAR_CORE_HOST_PASS positives='+cases.length+' negatives=2');
 } finally {await cleanupRealCompilerWorkspace(dir);}
