@@ -97,4 +97,20 @@ test('conditional return browser ABI uses exact pinned compiler and shared fixtu
   assert.equal(positives,314);
   assert.equal(negatives,4);
   console.log('WASM_SHARED_SELECTOR_PASS accepted=314 rejected=4');
+  const settlement=await readFile(new URL('./fixtures/scoped-settlement-truth-table.atto',import.meta.url));
+  const settlementBlob=createHash('sha1').update(Buffer.from('blob '+settlement.length+'\0','ascii')).update(settlement).digest('hex');
+  assert.equal(settlementBlob,'b0cac57dfd9792659b47748e7d73803f661a2dfb');
+  const source=settlement.toString('utf8');
+  const compiled=compiler.compile(source);
+  assert.equal(compiled.ok,true,JSON.stringify(compiled.diagnostics));
+  const repeated=compiler.compile(source);
+  assert.equal(repeated.ok,true,JSON.stringify(repeated.diagnostics));
+  assert.deepEqual(repeated.wasm,compiled.wasm);
+  const settlementModule=new WebAssembly.Module(compiled.wasm);
+  assert.deepEqual(WebAssembly.Module.imports(settlementModule),[]);
+  const settlementGuest=new WebAssembly.Instance(settlementModule,{});
+  assert.equal(settlementGuest.exports.main(),42n);
+  if(settlementGuest.exports.panic_code)assert.equal(settlementGuest.exports.panic_code.value,0);
+  console.log('WASM_SCOPED_SETTLEMENT_PINNED_RUST_GUEST_PASS cases=32');
+
 });

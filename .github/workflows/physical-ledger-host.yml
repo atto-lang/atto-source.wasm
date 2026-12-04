@@ -1,0 +1,31 @@
+name: Wasm trusted host physical ledger correspondence
+on:
+  pull_request:
+    paths: ['src/physical-reservation-ledger-v1.mjs','tests/physical-reservation-ledger-common.test.mjs','.github/workflows/physical-ledger-host.yml']
+  push:
+    branches: [main, 'feat/physical-reservation-host-ledger-20261203']
+    paths: ['src/physical-reservation-ledger-v1.mjs','tests/physical-reservation-ledger-common.test.mjs','.github/workflows/physical-ledger-host.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Actual host module and common oracle
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --version
+          git hash-object src/physical-reservation-ledger-v1.mjs tests/physical-reservation-ledger-common.test.mjs
+          node --test tests/physical-reservation-ledger-common.test.mjs | tee "$RUNNER_TEMP/actual"
+          grep -Fx '# LEDGER_ORACLE_PASS traces=163840 steps=819200 admissions=124461 refunds=30900 denied=663839 foreign=200396 stale=4404' "$RUNNER_TEMP/actual"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

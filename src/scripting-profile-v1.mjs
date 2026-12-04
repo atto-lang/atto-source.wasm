@@ -27,6 +27,11 @@ export class ScriptError extends Error {
 
 const HOST_MODULE = 'atto_host';
 const FUEL_EXPORT = '__atto_fuel';
+const DEPTH_EXPORT = '__atto_depth_slots';
+function requireDepthLimit(limit) {
+  if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > 256))
+    throw new TypeError('maxCallDepth must be null or an integer in [1, 256]');
+}
 const MAX_MODULE_BYTES = 8 * 1024 * 1024;
 const MAX_FUEL = (1n << 63n) - 1n;
 
@@ -147,11 +152,24 @@ function fuelCheck(g) {
   return [0x23, ...gi, 0x42, 0x01, 0x7d, 0x24, ...gi, 0x23, ...gi, 0x42, 0x00, 0x53, 0x04, 0x40, 0x00, 0x0b];
 }
 
-function instrumentBody(bytes, start, end, fuelGlobal) {
+// Charge a slot before a call, release it only after a normal return.
+// The stack-neutral wrappers leave arguments/results and branch labels intact.
+// Guest exceptions/tail calls are excluded by the existing opcode gate.
+function depthCall(g) {
+  const gi = uleb(g);
+  return {
+    before: [0x23, ...gi, 0x41, 0x01, 0x6b, 0x24, ...gi,
+      0x23, ...gi, 0x41, 0x00, 0x48, 0x04, 0x40, 0x00, 0x0b],
+    after: [0x23, ...gi, 0x41, 0x01, 0x6a, 0x24, ...gi],
+  };
+}
+
+function instrumentBody(bytes, start, end, fuelGlobal, depthGlobal) {
   const r = new Reader(bytes, start, end);
   const out = [];
   for (let groups = r.u32(); groups > 0; groups--) { r.u32(); readValtype(r); }
   const check = fuelCheck(fuelGlobal);
+  const callDepth = depthGlobal === null ? null : depthCall(depthGlobal);
   out.push(...bytes.subarray(start, r.pos), ...check);
   let depth = 1;
   while (r.pos < end) {
@@ -189,7 +207,11 @@ function instrumentBody(bytes, start, end, fuelGlobal) {
         if (op >= 0x45 && op <= 0xc4) break; // numeric, incl. sign-extension
         throw new ScriptError('E_SCRIPT_UNSUPPORTED_OPCODE', `opcode 0x${op.toString(16)} is outside the scripting profile`);
     }
-    out.push(...bytes.subarray(at, r.pos));
+    if (callDepth && (op === 0x10 || op === 0x11)) {
+      out.push(...callDepth.before, ...bytes.subarray(at, r.pos), ...callDepth.after);
+    } else {
+      out.push(...bytes.subarray(at, r.pos));
+    }
   }
   if (depth !== 0) throw new ScriptError('E_SCRIPT_MALFORMED', 'unbalanced function body');
   return out;
@@ -201,8 +223,9 @@ function section(id, payload) { return [id, ...uleb(payload.length), ...payload]
  * Check a module against the embedder's grants and limits and return
  * instrumented bytes plus metadata. Pure: never instantiates the guest.
  */
-export function prepareScript(input, { grants = {}, maxMemoryPages = 16 } = {}) {
+export function prepareScript(input, { grants = {}, maxMemoryPages = 16, maxCallDepth = null } = {}) {
   requireMemoryLimit(maxMemoryPages);
+  requireDepthLimit(maxCallDepth);
   const bytes = input instanceof Uint8Array ? new Uint8Array(input) : new Uint8Array(input ?? []);
   if (bytes.length > MAX_MODULE_BYTES) throw new ScriptError('E_SCRIPT_BUDGET', 'module exceeds 8 MiB');
   const sections = readSections(bytes);
@@ -258,7 +281,9 @@ export function prepareScript(input, { grants = {}, maxMemoryPages = 16 } = {}) 
     globalPayload = [...bytes.subarray(r.pos, g.end)];
   }
   const fuelGlobal = definedGlobals; // no imported globals are admitted
-  const newGlobals = [...uleb(definedGlobals + 1), ...globalPayload, 0x7e, 0x01, 0x42, 0x00, 0x0b];
+  const depthGlobal = maxCallDepth === null ? null : fuelGlobal + 1;
+  const newGlobals = [...uleb(definedGlobals + (depthGlobal === null ? 1 : 2)), ...globalPayload, 0x7e, 0x01, 0x42, 0x00, 0x0b,
+    ...(depthGlobal === null ? [] : [0x7f, 0x01, 0x41, 0x00, 0x0b])];
 
   let exportEntries = [];
   let exportCount = 0;
@@ -272,12 +297,13 @@ export function prepareScript(input, { grants = {}, maxMemoryPages = 16 } = {}) 
       const name = r.name();
       const kind = r.byte();
       const index = r.u32();
-      if (name === FUEL_EXPORT) throw new ScriptError('E_SCRIPT_MALFORMED', `export name ${FUEL_EXPORT} is reserved`);
+      if (name === FUEL_EXPORT || name === DEPTH_EXPORT) throw new ScriptError('E_SCRIPT_MALFORMED', `export name ${name} is reserved`);
       if (kind === 0) exportedFuncs.push({ name, index });
     }
     exportEntries = [...bytes.subarray(bodyStart, e.end)];
   }
-  const newExports = [...uleb(exportCount + 1), ...exportEntries, ...encodeName(FUEL_EXPORT), 0x03, ...uleb(fuelGlobal)];
+  const newExports = [...uleb(exportCount + (depthGlobal === null ? 1 : 2)), ...exportEntries, ...encodeName(FUEL_EXPORT), 0x03, ...uleb(fuelGlobal),
+    ...(depthGlobal === null ? [] : [...encodeName(DEPTH_EXPORT), 0x03, ...uleb(depthGlobal)])];
 
   const funcTypes = [];
   if (byId(3).length) {
@@ -296,7 +322,7 @@ export function prepareScript(input, { grants = {}, maxMemoryPages = 16 } = {}) 
       const size = r.u32();
       const start = r.pos;
       r.skip(size); // bound the entire function to its original code section
-      const body = instrumentBody(bytes, start, r.pos, fuelGlobal);
+      const body = instrumentBody(bytes, start, r.pos, fuelGlobal, depthGlobal);
       bodies.push(...uleb(body.length), ...body);
     }
     newCode = [...uleb(count), ...bodies];
@@ -337,7 +363,8 @@ export function prepareScript(input, { grants = {}, maxMemoryPages = 16 } = {}) 
 }
 
 /** Embedder entry point. */
-export function createScriptHost({ grants = {}, maxMemoryPages = 16, defaultFuel = 1_000_000n, lifetimeFuel = null } = {}) {
+export function createScriptHost({ grants = {}, maxMemoryPages = 16, defaultFuel = 1_000_000n, lifetimeFuel = null, maxCallDepth = null } = {}) {
+  requireDepthLimit(maxCallDepth);
   requireFuel(defaultFuel);
   if (lifetimeFuel !== null && (typeof lifetimeFuel !== 'bigint' || lifetimeFuel < 1n || lifetimeFuel > 100_000_000n)) {
     throw new TypeError('lifetimeFuel must be null or a bigint in [1, 100000000]');
@@ -348,7 +375,7 @@ export function createScriptHost({ grants = {}, maxMemoryPages = 16, defaultFuel
   }
   return Object.freeze({
     async load(input) {
-      const prepared = prepareScript(input, { grants, maxMemoryPages });
+      const prepared = prepareScript(input, { grants, maxMemoryPages, maxCallDepth });
       let active = false;
       let remaining = lifetimeFuel;
       const hostImports = {};
@@ -368,6 +395,7 @@ export function createScriptHost({ grants = {}, maxMemoryPages = 16, defaultFuel
       let reentered = false;
       const { instance } = await WebAssembly.instantiate(prepared.bytes, { [HOST_MODULE]: hostImports });
       const fuel = instance.exports[FUEL_EXPORT];
+      const depthSlots = maxCallDepth === null ? null : instance.exports[DEPTH_EXPORT];
       return Object.freeze({
         exports: Object.freeze([...prepared.callable]),
         get remainingLifetimeFuel() { return remaining; },
@@ -378,15 +406,20 @@ export function createScriptHost({ grants = {}, maxMemoryPages = 16, defaultFuel
           if (remaining === 0n) throw new ScriptError('E_SCRIPT_LIFETIME_FUEL', 'instance lifetime fuel exhausted');
           const granted = remaining === null || budget <= remaining ? budget : remaining;
           fuel.value = granted;
+          if (depthSlots !== null) depthSlots.value = maxCallDepth - 1; // exported root occupies one slot
           active = true;
           try {
             const value = instance.exports[name](...args.map((a) => BigInt.asIntN(64, BigInt(a))));
+            if (depthSlots !== null && depthSlots.value !== maxCallDepth - 1)
+              throw new ScriptError('E_SCRIPT_DEPTH_ACCOUNTING', 'unbalanced call depth receipt');
             return { value, fuelUsed: granted - fuel.value };
           } catch (e) {
             if (e instanceof ScriptError) throw e;
             if (fuel.value < 0n) {
               throw new ScriptError(remaining !== null && granted === remaining ? 'E_SCRIPT_LIFETIME_FUEL' : 'E_SCRIPT_FUEL', `fuel exhausted after ${granted} units`);
             }
+            if (depthSlots !== null && depthSlots.value < 0)
+              throw new ScriptError('E_SCRIPT_DEPTH', 'configured call depth exceeded');
             if (e instanceof RangeError) throw new ScriptError('E_SCRIPT_STACK', 'guest call stack exhausted');
             if (e instanceof WebAssembly.RuntimeError) throw new ScriptError('E_SCRIPT_TRAP', e.message);
             throw new ScriptError('E_SCRIPT_HOST', e?.message ?? String(e));
@@ -401,7 +434,11 @@ export function createScriptHost({ grants = {}, maxMemoryPages = 16, defaultFuel
                 // A denied extra charge executes no guest instruction.
                 remaining -= granted - (unused < 0n ? 0n : unused);
               }
-            } finally { active = false; }
+            } finally {
+              // Uncaught traps unwind the complete invocation. No guest EH is admitted.
+              if (depthSlots !== null) depthSlots.value = 0;
+              active = false;
+            }
           }
         },
       });

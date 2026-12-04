@@ -1,0 +1,55 @@
+name: Independent signed i64 selector reference
+on:
+  pull_request:
+    paths:
+      - 'tests/fixtures/conditional-return-selector-corpus*'
+      - 'tests/fixtures/selector-reference*'
+      - 'verification/formal/selector-i64.smt2'
+      - '.github/workflows/selector-reference.yml'
+permissions:
+  contents: read
+jobs:
+  selector-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Verify exact source and execute reference and proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/fixtures/conditional-return-selector-corpus.mjs)" = 'f65c58970c2e23335c03660e8fe96a0bf2b94b58'
+          test "$(git hash-object tests/fixtures/conditional-return-selector-corpus.test.mjs)" = 'e297d03f3c71e6ede5f64e1f1d69fe65dcaf1b70'
+          test "$(git hash-object tests/fixtures/selector-reference.c)" = '291e39ce7914a92e409916aef03c675b506c8714'
+          test "$(git hash-object tests/fixtures/selector-reference-replay.mjs)" = '592599bda5ead8bf2523b51fbeed37c90cebc240'
+          test "$(git hash-object verification/formal/selector-i64.smt2)" = 'd858582751f927335b8717b36ab37970d866cd5c'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld z3
+          node --test tests/fixtures/conditional-return-selector-corpus.test.mjs
+          actual="$(z3 -T:30 verification/formal/selector-i64.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          work="$(mktemp -d "$RUNNER_TEMP/selector-reference.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          cp tests/fixtures/{selector-reference.c,selector-reference-replay.mjs,conditional-return-selector-corpus.mjs} "$work/"
+          cd "$work"
+          clang --version
+          for opt in 0 2; do
+            clang --target=wasm32 -O"$opt" -ffreestanding -fno-builtin -nostdlib -Wl,--no-entry -Wl,--strip-all selector-reference.c -o selector-O"$opt".wasm
+          done
+          node selector-reference-replay.mjs | tee receipt.jsonl
+          node --input-type=module -e 'import fs from "node:fs"; import assert from "node:assert/strict"; const r=fs.readFileSync("receipt.jsonl","utf8").trim().split("\n").map(JSON.parse); assert.deepEqual(r.map(x=>x.opt),[0,2]); for(const x of r){assert.equal(x.comparisons,12916);assert.equal(x.controls,7);assert.equal(x.imports,0)}'
+          cd "$GITHUB_WORKSPACE"
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

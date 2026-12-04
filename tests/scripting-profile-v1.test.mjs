@@ -10,15 +10,17 @@ const sec = (id, payload) => [id, ...uleb(payload.length), ...payload];
 const I64 = 0x7e;
 const fn = (params, results) => [0x60, ...vec(params.map((p) => [p])), ...vec(results.map((r) => [r]))];
 const body = (locals, code) => { const b = [...vec(locals), ...code, 0x0b]; return [...uleb(b.length), ...b]; };
-function module({ types = [], imports = [], funcs = [], memory = null, exports = [], start = null, codes = [] }) {
+function module({ types = [], imports = [], funcs = [], memory = null, table = null, elements = null, exports = [], start = null, codes = [] }) {
   return new Uint8Array([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
     ...(types.length ? sec(1, vec(types)) : []),
     ...(imports.length ? sec(2, vec(imports.map(([m, f, t]) => [...name(m), ...name(f), 0x00, ...uleb(t)]))) : []),
     ...(funcs.length ? sec(3, vec(funcs.map((t) => uleb(t)))) : []),
+    ...(table ? sec(4, vec([table])) : []),
     ...(memory ? sec(5, vec([memory])) : []),
     ...(exports.length ? sec(7, vec(exports.map(([n, i]) => [...name(n), 0x00, ...uleb(i)]))) : []),
     ...(start !== null ? sec(8, uleb(start)) : []),
+    ...(elements ? sec(9, vec(elements)) : []),
     ...(codes.length ? sec(10, vec(codes)) : []),
   ]);
 }
@@ -223,4 +225,50 @@ test('invalid lifetime configuration and zero invocation fuel fail closed', asyn
   assert.equal(script.remainingLifetimeFuel, 4n);
   assert.equal(script.call('sum', [3n]).fuelUsed, 4n);
   assert.equal(script.remainingLifetimeFuel, 0n);
+});
+
+const FINITE_DEPTH = module({ types: [fn([I64], [I64])], funcs: [0], exports: [['down', 0]], codes: [
+  body([], [0x20,0,0x50,0x04,0x40,0x42,7,0x0f,0x0b,0x20,0,0x42,1,0x7d,0x10,0])
+] });
+const INDIRECT_DEPTH = module({ types: [fn([I64], [I64])], funcs: [0], table: [0x70,0,1], elements: [[0,0x41,0,0x0b,1,0]], exports: [['down',0]], codes: [
+  body([], [0x20,0,0x50,0x04,0x40,0x42,7,0x0f,0x0b,0x20,0,0x42,1,0x7d,0x41,0,0x11,0,0])
+] });
+test('explicit depth boundary covers direct and indirect calls and early returns', async () => {
+  for (const bytes of [FINITE_DEPTH, INDIRECT_DEPTH]) {
+    assert(WebAssembly.validate(bytes));
+    const script = await createScriptHost({maxCallDepth: 4, lifetimeFuel: 20n}).load(bytes);
+    assert.deepEqual(script.call('down',[3n]), {value:7n,fuelUsed:4n});
+    assert.equal(await code(() => script.call('down',[4n])), 'E_SCRIPT_DEPTH');
+    assert.equal(script.remainingLifetimeFuel,12n);
+    assert.deepEqual(script.call('down',[0n]), {value:7n,fuelUsed:1n});
+    assert.equal(script.remainingLifetimeFuel,11n);
+  }
+});
+test('returned call slots are reusable across sibling calls and host capabilities', async () => {
+  const siblings = module({types:[fn([], [I64])],funcs:[0,0],exports:[['pair',0]],codes:[
+    body([], [0x10,1,0x10,1,0x7c]), body([], [0x42,5,0x0c,0])
+  ]});
+  const script = await createScriptHost({maxCallDepth:2}).load(siblings);
+  assert.deepEqual(script.call('pair'),{value:10n,fuelUsed:3n});
+  const calls=[];
+  const host = await createScriptHost({maxCallDepth:2, grants:{
+    log:{params:['i64'],results:[],fn:v=>calls.push(v)},
+    get:{params:['i64'],results:['i64'],fn:v=>v}
+  }}).load(HOSTED);
+  assert.equal(host.call('bump',[2n]).value,3n);
+  assert.deepEqual(calls,[2n]);
+});
+test('root depth one, reserved depth authority and configuration are fail closed', async () => {
+  for(const maxCallDepth of [0,-1,257,1.5,NaN,'4']) {
+    assert.throws(()=>prepareScript(SUM,{maxCallDepth}),TypeError);
+    assert.throws(()=>createScriptHost({maxCallDepth}),TypeError);
+  }
+  const root=await createScriptHost({maxCallDepth:1}).load(FINITE_DEPTH);
+  assert.equal(root.call('down',[0n]).value,7n);
+  assert.equal(await code(()=>root.call('down',[1n])), 'E_SCRIPT_DEPTH');
+  assert.equal(root.call('down',[0n]).value,7n);
+  const clash=module({types:[fn([],[])],funcs:[0],exports:[['__atto_depth_slots',0]],codes:[body([],[])]});
+  assert.equal(await code(()=>prepareScript(clash,{maxCallDepth:2})), 'E_SCRIPT_MALFORMED');
+  const forged=module({types:[fn([],[])],funcs:[0],codes:[body([], [0x41,1,0x24,1])]});
+  assert.equal(await code(()=>prepareScript(forged,{maxCallDepth:2})), 'E_SCRIPT_MALFORMED');
 });

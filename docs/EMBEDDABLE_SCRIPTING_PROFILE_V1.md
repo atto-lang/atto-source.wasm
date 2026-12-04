@@ -74,3 +74,7 @@ Each admitted host invocation must use a bigint in the nonnegative signed i64 ra
 ### Optional instance lifetime fuel
 
 `createScriptHost({ lifetimeFuel: 100n })` gives each loaded instance an independent allowance of 100 metered function entries/loop headers, bounded to 1–100,000,000. Null preserves the per-call profile. Each call receives min(requested, remaining); the finally path debits consumed units on success and on exceptions, treating -1 as a denied-charge sentinel. Exhaustion permanently rejects calls with E_SCRIPT_LIFETIME_FUEL. Loading a new instance remains trusted host authority, not an actor-wide or host-wide quota. No fixed recursion-depth, weighted instruction, or isolation proof is claimed.
+
+### Optional call-depth bound
+
+`maxCallDepth` is null (legacy behavior) or an integer 1–256. The exported root occupies one slot. Stack-neutral instrumentation reserves a slot before each direct or indirect call, including host calls, and returns it after successful completion. Branches and early returns in a callee do not skip its caller's release. Guest exception handling and tail calls remain rejected. A denied nested call traps before entering the callee (`E_SCRIPT_DEPTH`); invocation unwind resets depth only, not lifetime fuel. Engine-native stack exhaustion can occur earlier for large frames; this is a logical nesting bound, not a byte-level stack or wall-clock guarantee. Trusted host code and cross-instance calls are outside this instance-local bound.
