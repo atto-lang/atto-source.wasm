@@ -144,3 +144,52 @@ test('slot capacity and generation exhaustion deny before backing allocation',()
     console.log('TEMPORAL_PREFLIGHT_PASS denied_before_allocation=258 backing_constructions=2');
   } finally { globalThis.Uint8Array=original; }
 });
+
+// Backing allocation failure must not consume a ticket generation, slot,
+// or byte charge. Inspect real allocated buffers only in this synchronous
+// test hook; the runtime itself never exposes its backing.
+test('injected backing allocation failure preserves authority and retry order',()=>{
+  const Original=globalThis.Uint8Array;
+  let armed=false, failures=0, cases=0, stale=0, scrubbed=0, buffers=[];
+  const marker=new RangeError('injected backing allocation failure');
+  globalThis.Uint8Array=new Proxy(Original,{construct(target,args,newTarget){
+    if(armed){armed=false;failures++;throw marker;}
+    const b=Reflect.construct(target,args,newTarget);buffers.push(b);return b;
+  }});
+  try{
+    for(const capacity of [2,3,4]) for(const extent of [1,4,7])
+    for(const mode of ['read','write']) for(const recycled of [false,true]){
+      buffers=[];
+      const h=new T(capacity,32,4,3), clean=new T(capacity,32,4,3);
+      const x=h.allocate(extent), cx=clean.allocate(extent);
+      h.with_loan(x,'write',v=>v.write(0,91));
+      clean.with_loan(cx,'write',v=>v.write(0,91));
+      if(recycled){const t=h.allocate(1), ct=clean.allocate(1);h.destroy(t);clean.destroy(ct);}
+      const pin=h.acquire(x,mode), before=h.stats();
+      for(let i=0;i<4;i++){
+        const count=buffers.length;armed=true;
+        assert.throws(()=>h.allocate(extent),e=>e===marker);
+        assert.equal(armed,false);assert.equal(buffers.length,count);
+        assert.deepEqual(h.stats(),before);
+        assert.equal(h.read(pin,0),91);
+      }
+      const fresh=h.allocate(extent), cfresh=clean.allocate(extent);
+      assert.equal(fresh.word,cfresh.word,'failed allocation consumed generation or FIFO slot');
+      assert.deepEqual(h.stats(),{...clean.stats(),loans:1});
+      h.with_loan(fresh,'read',v=>assert.equal(v.read(0),0));
+      h.with_loan(fresh,'write',v=>v.write(0,173));
+      h.stop();assert.equal(h.stats().loans,1);
+      assert.equal(h.stats().bytes,extent);assert.equal(h.read(pin,0),91);
+      assert.throws(()=>h.acquire(fresh,'read'),/CLOSED/);stale++;
+      h.release(pin);
+      assert.deepEqual(h.stats(),state('retired',0,0,0,0));
+      assert.throws(()=>h.read(pin,0),/AUTHORITY/);stale++;
+      clean.stop();
+      for(const b of buffers){assert.ok(b.every(x=>x===0),'retired bytes not scrubbed');scrubbed++;}
+      cases++;
+    }
+    assert.equal(cases,36);assert.equal(failures,144);assert.equal(stale,72);
+    assert.equal(scrubbed,180);
+    console.log('TEMPORAL_ALLOCATION_ROLLBACK_PASS cases='+cases+' failures='+failures+' stale='+stale+' scrubbed='+scrubbed);
+  }finally{globalThis.Uint8Array=Original;}
+});
