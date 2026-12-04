@@ -240,6 +240,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   }
   registry.verify_dual_obligation_lifecycle(fuel)?;
   registry.verify_broker_retirement_races(fuel)?;
+  registry.verify_registry_shutdown(fuel)?;
   println!("wasmtime_tenant_fuel_starvation=ok");
   return Ok(());
  }
