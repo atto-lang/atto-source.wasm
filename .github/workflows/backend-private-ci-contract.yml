@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Checkout same private repository without credentials
+      - name: Checkout same repository without credentials
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
@@ -21,6 +21,6 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_backend_private_ci_contract.py -v
       - name: Exercise compiler-admission harness controls (mock-only, no native proof)
         run: python3 -m unittest discover -s tests -p test_guest_capability_admission.py -v
-      - name: Validate immutable repository identity and shared deny-by-default contract
+      - name: Validate public CI identity and unchanged private deny-by-default contract
         run: |
-          python3 scripts/check_backend_private_ci_contract.py --backend "${GITHUB_REPOSITORY##*.}"
+          python3 scripts/check_backend_private_ci_contract.py --public-provenance --backend "${GITHUB_REPOSITORY##*.}"
