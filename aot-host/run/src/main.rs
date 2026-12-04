@@ -262,8 +262,13 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   // The preceding check permanently closes its registry. Poll on a fresh
   // guest-backed root rather than reopening the closed one.
   drop(registry);
-  let mut poll_registry=tenant_isolation::TenantRegistry::new(poll_engine,poll_module,2)?;
+  let mut poll_registry=tenant_isolation::TenantRegistry::new(poll_engine.clone(),poll_module.clone(),2)?;
   poll_registry.verify_shutdown_poll(fuel)?;
+  #[cfg(unix)]
+  {
+   let mut physical_registry=tenant_isolation::TenantRegistry::new(poll_engine,poll_module,2)?;
+   physical_registry.verify_physical_completion_poll(fuel)?;
+  }
   println!("wasmtime_tenant_fuel_starvation=ok");
   return Ok(());
  }
