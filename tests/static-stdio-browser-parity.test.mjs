@@ -28,7 +28,7 @@ test('pinned real browser compiler emits exact static stdio guest records',{skip
     const mod=new WebAssembly.Module(compiled.wasm);
     assert.deepEqual(WebAssembly.Module.imports(mod).map(i=>i.module+'.'+i.name),['atto.print_str']);
     const records=[],delivered=[];let instance;
-    const queue=new BufferedStdioHost(async s=>{delivered.push(s);},8,256,8,256);
+    const queue=new BufferedStdioHost(async s=>{delivered.push(s);},8,1024,8,256);
     const decoder=new TextDecoder('utf-8',{fatal:true});
     instance=new WebAssembly.Instance(mod,{atto:{print_str(ptr,len){
       const memory=instance.exports.memory.buffer;
@@ -68,5 +68,5 @@ test('pinned real browser compiler emits exact static stdio guest records',{skip
   }
   assert.equal(records,121);
   console.log('BROWSER_SHARED_STDIO_RECEIPT',JSON.stringify({blob,head,tree,digest,positive:41,negative:3,records,recovery:3,emptyCallbacks:0}));
-  console.log('BROWSER_STATIC_STDIO_RECEIPT',JSON.stringify({head,tree,digest,positive:4,negative:3,recordCallbacks:28,deliveredRecords:28}));
+  console.log('BROWSER_STATIC_STDIO_RECEIPT',JSON.stringify({head,tree,digest,positive:4,negative:3,recordCallbacks:28,deliveredRecords:28,scope:'original baseline only; shared and recovery counts separate'}));
 });
