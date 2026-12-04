@@ -90,11 +90,15 @@ export async function createCompiler(compilerBytes) {
     },
     // Opt-in ATP1 direct-import project ABI. The caller supplies a closed
     // logical file map; no filesystem/network lookup or source concatenation.
-    // This is not transitive graph or module/class compilation.
-    compileProject(files, entry = 0) {
+    // Direct imports remain the default; transitive linking is explicit.
+    // Neither profile establishes complete module/class compilation.
+    compileProject(files, entry = 0, profile = 'direct') {
       if (poisoned) throw new Error('Compiler instance unusable after an internal fault');
-      if (typeof api.compile_project_v1 !== 'function')
-        throw new Error('E_PROJECT_UNSUPPORTED: compiler lacks ATP1 project ABI');
+      if (profile !== 'direct' && profile !== 'transitive')
+        throw new TypeError('unsupported project compilation profile');
+      const compile = profile === 'transitive' ? api.compile_project_transitive_v1 : api.compile_project_v1;
+      if (typeof compile !== 'function')
+        throw new Error('E_PROJECT_UNSUPPORTED: compiler lacks requested ATP1 project ABI');
       const deny = message => ({ok:false,diagnostics:[{line:1,column:1,message}]});
       if (!Array.isArray(files) || files.length < 1 || files.length > 16 ||
           !Number.isInteger(entry) || entry < 0 || entry >= files.length)
@@ -137,13 +141,19 @@ export async function createCompiler(compilerBytes) {
         fault('Compiler project input memory bounds violated');
       new Uint8Array(api.memory.buffer,pointer,size).set(bytes);
       let status;
-      try { status=api.compile_project_v1(size); }
+      try { status=compile(size); }
       catch (error) { fault('Compiler internal project fault: '+error.message); }
       if (status !== 0) {
         if (status !== 1 || api.result_length() !== 0)
           fault('Compiler project ABI published invalid failure result');
         const diagnostic={line:api.error_line_number(),column:api.error_column_number(),
           message:errorString(api.memory,api.error_ptr()) || 'E_COMPILER: unspecified project diagnostic'};
+        if (profile === 'transitive' && typeof api.project_error_file_v1 === 'function') {
+          const ordinal=api.project_error_file_v1();
+          if (!Number.isInteger(ordinal) || ordinal<0 || ordinal>records.length)
+            fault('Compiler project diagnostic ordinal out of bounds');
+          if (ordinal!==0) diagnostic.fileIndex=ordinal-1;
+        }
         return {ok:false,diagnostics:[diagnostic]};
       }
       const length=api.result_length(), outPtr=api.result_ptr();
