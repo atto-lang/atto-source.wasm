@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
-import {instantiate_debug_scalar_v1 as instantiate} from '../src/debug-scalar-port-v1.node.mjs';
+import {instantiate_debug_scalar_v1 as raw_instantiate} from '../src/debug-scalar-port-v1.node.mjs';
 const bytes = await readFile(process.argv[2]);
 const hash = b=>createHash('sha256').update(b).digest('hex');
 const digest=hash(bytes);
+const grant=(d,sites,cap,allow)=>hash(JSON.stringify(['atto-debug-scalar-port-v1',d,cap,allow,
+  Array.from(sites,s=>s?[s.path,s.line,s.column,s.kind,s.expression]:null)]));
+const instantiate=(b,d,s,c,a)=>raw_instantiate(b,d,grant(d,s,c,a),s,c,a);
 const site=(kind,expression,line)=>({path:'main.atto',line,column:10,kind,expression});
 const sites=[site(1,'20 + 1',2),site(1,'expand! dbg(syntax expr 20 + 1) * 2',2),site(3,'',3),site(1,'7',4),site(1,'a + b',5),site(2,'input',6)];
 const p=instantiate(bytes,digest,sites,2,true), g=p.exports;
@@ -25,7 +28,11 @@ g.dbg_location(); g.dbg_location(); assert.equal(g.dbg_nested(),42n); assert.equ
 const denied=instantiate(bytes,digest,sites,2,false); assert.equal(denied.exports.dbg_nested(),42n); assert.equal(denied.poll(),null);
 const other=instantiate(bytes,digest,sites,1,true); assert.equal(other.exports.dbg_nested(),42n); assert.equal(other.exports.dbg_count(),1n);
 // Mutation of the trusted caller's source metadata does not affect admitted images.
-sites[0].expression='changed'; assert.equal(other.poll().expression,'20 + 1');
+const old_grant=grant(digest,sites,1,true);
+sites[0].expression='changed';
+assert.throws(()=>raw_instantiate(bytes,digest,old_grant,sites,1,true),/DBG_METADATA_GRANT/);
+assert.throws(()=>raw_instantiate(bytes,digest,grant(digest,sites,1,false),sites,1,true),/DBG_METADATA_GRANT/);
+assert.throws(()=>raw_instantiate(bytes,digest,grant(digest,sites,1,true),sites,2,true),/DBG_METADATA_GRANT/); assert.equal(other.poll().expression,'20 + 1');
 g.dbg_location(); p.close(); p.close(); assert.equal(p.poll(),null); assert.equal(g.dbg_nested(),42n); assert.equal(g.dbg_count(),4n); assert.equal(p.poll(),null);
 assert.equal(detached.expression,'20 + 1'); assert.equal(detached.bits,21n);
 other.exports.dbg_location(); assert.equal(other.poll().kind,3); other.close(); denied.close();
