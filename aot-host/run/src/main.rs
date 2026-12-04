@@ -239,6 +239,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
    return Err("completion receipt smoke leaked tenant Stores".into());
   }
   registry.verify_dual_obligation_lifecycle(fuel)?;
+  registry.verify_broker_retirement_races(fuel)?;
   println!("wasmtime_tenant_fuel_starvation=ok");
   return Ok(());
  }
