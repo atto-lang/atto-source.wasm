@@ -390,7 +390,8 @@ for (const mode of ['receipt','claimed','waiting','drained','idle']) {
   const result = spawnSync(runner, [`--tenant-drop-${mode}-smoke`, artifact, pin, '1000000'],
     {encoding:'utf8', timeout:15000, maxBuffer:1048576});
   assert.ifError(result.error);
-  assert.ok(result.stderr.includes(`TENANT_REGISTRY_DROP_ENTER mode=${mode}`), mode);
+  const reported = mode === 'idle' ? 'empty-ledgers' : mode;
+  assert.ok(result.stderr.includes(`TENANT_REGISTRY_DROP_ENTER mode=${reported}`), `${mode}: ${result.stderr}`);
   if (['receipt','claimed','waiting'].includes(mode)) {
     assert.equal(result.signal, 'SIGABRT', mode);
     assert.equal(result.status, null, mode);
@@ -398,7 +399,7 @@ for (const mode of ['receipt','claimed','waiting','drained','idle']) {
   } else {
     assert.equal(result.status, 0, mode);
     assert.equal(result.signal, null, mode);
-    assert.ok(result.stdout.includes(`TENANT_REGISTRY_DROP_RETURNED mode=${mode}`), mode);
+    assert.ok(result.stdout.includes(`TENANT_REGISTRY_DROP_RETURNED mode=${reported}`), mode);
   }
 }
 console.log('TENANT_REGISTRY_DROP_PASS fail_stop=3 clean=2');
