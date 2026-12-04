@@ -28,7 +28,7 @@ export class OresVM {
 
   createIsolate({tenantId, maxWorkers = 1} = {}) {
     if (typeof tenantId !== "string" || tenantId.length === 0 || tenantId.length > 128 ||
-        !/^[A-Za-z0-9_.-]+$/.test(tenantId)) throw new TypeError("invalid tenant id");
+        tenantId === "." || tenantId === ".." || /[^A-Za-z0-9_.-]/.test(tenantId)) throw new TypeError("invalid tenant id");
     if (!Number.isSafeInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > this.#maxWorkers)
       throw new RangeError("invalid tenant worker quota");
     if (this.#tenants.has(tenantId)) throw new Error("duplicate tenant");
