@@ -7,8 +7,8 @@ import {isAbsolute} from 'node:path';
 import {createCompiler,verifyCompilerBytes} from '../src/canonical-browser-compiler.mjs';
 import {BufferedStdioHost} from '../src/buffered-stdio-host.mjs';
 
-const head='4baf59f343713b0f8bd99a827c92356a464fdcdc';
-const tree='59021a2e3175e67da0dbc1c995356b640f0a4159';
+const head='12a22f3c42c526cede7c43ca4b6de3c752cca441';
+const tree='e349ffb6d9c3368748722f0ad863196be4631af6';
 const required=process.env.ATTO_STATIC_STDIO_BROWSER_REQUIRED==='1';
 const wrap=body=>'pub fnc main(): int { '+body+' return 7; }';
 test('pinned real browser compiler emits exact static stdio guest records',{skip:!required},async()=>{
@@ -22,7 +22,7 @@ test('pinned real browser compiler emits exact static stdio guest records',{skip
   await verifyCompilerBytes(bytes,digest,bytes.length);
   const compiler=await createCompiler(bytes);
   const source=wrap('stdio.print("a",42,true);stdio.println("a",42,true);stdio.log("a",42,true);stdio.print();stdio.println();stdio.log();stdio.log("a","","b");stdio.log(-9223372036854775808,9223372036854775807);');
-  const expected=['a42true','a42true\n','a 42 true\n','','\n','\n','a  b\n','-9223372036854775808 9223372036854775807\n'];
+  const expected=['a42true','a42true\n','a 42 true\n','\n','\n','a  b\n','-9223372036854775808 9223372036854775807\n'];
   const run=async()=>{
     const compiled=compiler.compile(source);assert.equal(compiled.ok,true,JSON.stringify(compiled.diagnostics));
     const mod=new WebAssembly.Module(compiled.wasm);
@@ -36,7 +36,7 @@ test('pinned real browser compiler emits exact static stdio guest records',{skip
       const text=decoder.decode(new Uint8Array(memory,ptr,len));records.push(text);
       // Synchronous callback is admitted only when capacity is available.
       // No asynchronous guest parking claim; pressure fails closed.
-      if(text!=='')assert.equal(queue.tryAdmitImmediate(text)?.ok,true);
+      assert.notEqual(text,'','empty output callback');assert.equal(queue.tryAdmitImmediate(text)?.ok,true);
     }}});
     assert.equal(instance.exports.main(),7n);
     assert.deepEqual(records,expected);
@@ -48,5 +48,5 @@ test('pinned real browser compiler emits exact static stdio guest records',{skip
   for(const body of ['stdio.log(1+2);','stdio.log('+Array(33).fill('1').join(',')+');','stdio.log(9223372036854775808);']){
     const r=compiler.compile(wrap(body));assert.equal(r.ok,false);assert.equal('wasm' in r,false);await run();
   }
-  console.log('BROWSER_STATIC_STDIO_RECEIPT',JSON.stringify({head,tree,digest,positive:4,negative:3,recordCallbacks:32,deliveredRecords:28}));
+  console.log('BROWSER_STATIC_STDIO_RECEIPT',JSON.stringify({head,tree,digest,positive:4,negative:3,recordCallbacks:28,deliveredRecords:28}));
 });
