@@ -34,3 +34,19 @@ export function semanticCompilerRejection(error) {
   return /\b(?:syntax|unexpected|unknown|unbound|unsupported|invalid|expected|literal|identifier|parse|operator|division|separator)\b/i.test(diagnostics) ||
     /\b(?:async|critical|suspends)\b[^\r\n]{0,160}\b(?:modifier|forbidden|removed|disallowed|incompatible)\b/i.test(diagnostics);
 }
+
+// Cross-check the Boolean denial with a second invocation of the exact
+// compiler, using the same staged basename and bridge flags. No normalization
+// of filenames or byte positions is permitted.
+export function exactScalarTypeRejection(error, frontend) {
+  if (!error || !frontend || frontend.error !== undefined || frontend.signal !== null ||
+      frontend.status !== 1 || typeof frontend.stdout !== 'string' || frontend.stdout.trim() !== '' ||
+      typeof frontend.stderr !== 'string' || error.status !== 1 ||
+      error.signal !== null || error.code !== undefined || error.cause !== undefined ||
+      typeof error.stdout !== 'string' || error.stdout.trim() !== '' ||
+      error.stderr !== frontend.stderr) return false;
+  if (!/^oreslang-llvmc:[ \t]+arithmetic requires int, got bool at byte [0-9]+ \[file: source\.atto\]\r?\n?$/.test(frontend.stderr)) return false;
+  const prefix = /^command failed \([^\r\n)]*\/compiler-exact\): /;
+  return typeof error.message === 'string' && prefix.test(error.message) &&
+    error.message.replace(prefix, '') === frontend.stderr;
+}
