@@ -372,6 +372,106 @@ impl TenantRegistry {
         Ok(())
     }
 
+
+    // Exercise actual Store retirement under racing broker requests. The
+    // registry's &mut API requires serialized access; this test uses a mutex,
+    // not a new concurrent production API or a physical I/O completion oracle.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_broker_retirement_races(&mut self, fuel: u64) -> Result<(), Failure> {
+        use crate::durable_lock_queues::ActorKey;
+        use std::sync::{Barrier, Mutex};
+        use std::thread;
+        let mut transitions = 0usize;
+        for round in 0..128u64 {
+            assert_eq!(self.active_tenants(), 0);
+            let owner = self.admit("race-owner")?;
+            let peer = self.admit("race-peer")?;
+            let receipt = self.register_external(&owner, 1)?;
+            let peer_receipt = self.register_external(&peer, 1)?;
+            let actor = ActorKey::host_issued(1, round + 1)?;
+            let (ticket, _) = self.checked_mut(&owner)?.durable.enqueue(actor, 1, 1, 8)?;
+            assert!(self.checked_mut(&owner)?.durable.claim(ticket)?);
+            self.begin_shutdown(&owner)?;
+            let state = Mutex::new((&mut *self, Vec::<(usize, bool)>::new()));
+            let start = Barrier::new(4);
+            thread::scope(|scope| {
+                for action in 0..4 {
+                    let state = &state;
+                    let start = &start;
+                    let owner = &owner;
+                    let receipt = &receipt;
+                    scope.spawn(move || {
+                        start.wait();
+                        let mut guard = state.lock().unwrap();
+                        let registry = &mut *guard.0;
+                        let ok = match action {
+                            0 | 1 => registry.complete_external(owner, receipt).is_ok(),
+                            2 => registry.checked_mut(owner).and_then(|t| {
+                                t.durable.finish(ticket)?;
+                                Ok(())
+                            }).is_ok(),
+                            3 => registry.destroy(owner).is_ok(),
+                            _ => unreachable!(),
+                        };
+                        guard.1.push((action, ok));
+                    });
+                }
+            });
+            let (_, history) = state.into_inner().unwrap();
+            assert_eq!(history.len(), 4);
+            // Independent sequential oracle checks the observed linearization
+            // order. Duplicate completion must never consume another owner.
+            let (mut pending, mut queued, mut live) = (true, true, true);
+            let mut seen = [false; 4];
+            for (action, observed) in history {
+                assert!(!seen[action]);
+                seen[action] = true;
+                let expected = match action {
+                    0 | 1 => {
+                        let ok = live && pending;
+                        if ok { pending = false; }
+                        ok
+                    }
+                    2 => {
+                        let ok = live && queued;
+                        if ok { queued = false; }
+                        ok
+                    }
+                    3 => {
+                        let ok = live && !pending && !queued;
+                        if ok { live = false; }
+                        ok
+                    }
+                    _ => unreachable!(),
+                };
+                assert_eq!(observed, expected, "round {round} action {action}");
+                transitions += 1;
+            }
+            assert!(seen.iter().all(|x| *x));
+            assert!(!pending && !queued);
+            assert_eq!(self.active_tenants(), if live { 2 } else { 1 });
+            if live { self.destroy(&owner)?; }
+            let fresh = self.admit("race-owner")?;
+            let fresh_receipt = self.register_external(&fresh, 1)?;
+            assert!(self.complete_external(&fresh, &receipt).is_err());
+            assert!(self.complete_external(&owner, &fresh_receipt).is_err());
+            assert!(self.complete_external(&peer, &receipt).is_err());
+            assert_eq!(self.invoke(&peer, fuel)?, 1);
+            self.begin_shutdown(&fresh)?;
+            assert!(self.destroy(&fresh).is_err());
+            self.complete_external(&fresh, &fresh_receipt)?;
+            self.destroy(&fresh)?;
+            self.begin_shutdown(&peer)?;
+            assert!(self.destroy(&peer).is_err());
+            self.complete_external(&peer, &peer_receipt)?;
+            self.destroy(&peer)?;
+            assert_eq!(self.active_tenants(), 0);
+        }
+        assert_eq!(transitions, 512);
+        eprintln!("TENANT_BROKER_RETIREMENT_PASS histories=128 transitions=512");
+        Ok(())
+    }
+
     pub fn active_tenants(&self) -> usize {
         self.tenants.len()
     }
