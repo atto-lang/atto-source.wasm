@@ -83,9 +83,42 @@ let invalidState=0;
   assert.equal(y.panic_code.value,7);invalidState++;
 }
 assert.equal(stale,8);assert.equal(invalidState,2);
+// Independent generated-browser-compiler gate. The embedder deliberately
+// plants header-like bytes only in payload slots, not genuine headers/links.
+let interiorRejects=0, genuineMultiFrame=0;
+for(const reuse of [false,true])
+  for(const delta of [40,80,496])
+    for(const op of ['resume','request','result','close']){
+      const y=fresh();
+      let first=pending(y);
+      const second=pending(y);
+      if(reuse){
+        const old=first;
+        y.atto_task_close(old);
+        first=pending(y);
+        recycled(old,first);
+      }
+      assert.equal(y.atto_task_request(first),1n);
+      assert.equal(y.atto_task_request(second),1n);
+      genuineMultiFrame++;
+      const interior=Number(offset(first))+delta;
+      const mem=new DataView(y.memory.buffer);
+      mem.setInt32(interior+8,op==='result'?3:1,true);
+      mem.setUint32(interior+12,Number(generation(first)),true);
+      mem.setBigInt64(interior+24,123n,true);
+      const forged=(generation(first)<<32n)|BigInt(interior);
+      assert.throws(()=>op==='resume'?y.atto_task_resume(forged,0n):y['atto_task_'+op](forged),
+        WebAssembly.RuntimeError,op+' aligned interior delta='+delta+' reuse='+reuse);
+      assert.equal(y.panic_code.value,7);
+      interiorRejects++;
+    }
+assert.equal(interiorRejects,24);
+assert.equal(genuineMultiFrame,24);
+
 console.log(JSON.stringify({status:'PASS',compiler_sha256:digest,
   guest_sha256:createHash('sha256').update(compiled.wasm).digest('hex'),
   source_sha256:createHash('sha256').update(source).digest('hex'),
   normal_resume:normal,pending_close:pendingClose,recycled:127,stale_handle_rejects:stale,invalid_state_rejects:invalidState,
+  interior_frame_rejects:interiorRejects,genuine_multi_frame_controls:genuineMultiFrame,
   scope:'actual generated SLEEP/resume/close frame ABI; host-driven wake and close',
   scheduler_cancellation:'NOT_OBSERVED',artifact_approval:'NOT_ESTABLISHED_BY_GATE'}));
