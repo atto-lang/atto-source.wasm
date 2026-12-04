@@ -62,6 +62,7 @@ pub struct TenantRegistry {
     engine: Engine,
     module: Module,
     tenants: HashMap<String, Tenant>,
+    accepting: bool,
     next_generation: u64,
     max_tenants: usize,
     memory_limit_bytes: usize,
@@ -117,6 +118,7 @@ impl TenantRegistry {
             engine,
             module,
             tenants: HashMap::new(),
+            accepting: true,
             next_generation: 1,
             max_tenants,
             memory_limit_bytes,
@@ -131,6 +133,9 @@ impl TenantRegistry {
     }
 
     pub fn admit(&mut self, id: &str) -> Result<TenantHandle, Failure> {
+        if !self.accepting {
+            return Err("tenant registry is closed".into());
+        }
         if !valid_tenant_id(id) {
             return Err("invalid tenant ID".into());
         }
@@ -255,6 +260,21 @@ impl TenantRegistry {
     {
         let tenant = self.checked_mut(handle)?;
         Ok(tenant.completions.complete(receipt)?)
+    }
+
+    /// Permanently close registry-wide admission and all existing tenants.
+    /// Idempotent; does not erase accepted work or release external owners.
+    /// Broker must retain this registry and complete all obligations before drop.
+    pub(crate) fn begin_registry_shutdown(&mut self) {
+        self.accepting = false;
+        for tenant in self.tenants.values_mut() {
+            tenant.durable.quiesce();
+            tenant.phase = Phase::Quiescing;
+        }
+    }
+
+    pub(crate) fn registry_drained(&self) -> bool {
+        !self.accepting && self.tenants.is_empty()
     }
 
     pub fn begin_shutdown(&mut self, handle: &TenantHandle) -> Result<(), Failure> {
@@ -469,6 +489,58 @@ impl TenantRegistry {
         }
         assert_eq!(transitions, 512);
         eprintln!("TENANT_BROKER_RETIREMENT_PASS histories=128 transitions=512");
+        Ok(())
+    }
+
+    // Real guest-backed shutdown with one already-quiescing tenant, a claimed
+    // queue entry, and independently outstanding external completion owners.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_registry_shutdown(&mut self, fuel: u64) -> Result<(), Failure> {
+        use crate::durable_lock_queues::ActorKey;
+        assert_eq!(self.active_tenants(), 0);
+        assert!(!self.registry_drained());
+        let a = self.admit("close-a")?;
+        let b = self.admit("close-b")?;
+        let ra = self.register_external(&a, 1)?;
+        let rb = self.register_external(&b, 1)?;
+        let actor = ActorKey::host_issued(1, 1)?;
+        let (ticket, _) = self.checked_mut(&a)?.durable.enqueue(actor, 1, 1, 1)?;
+        assert!(self.checked_mut(&a)?.durable.claim(ticket)?);
+        assert_eq!(self.invoke(&a, fuel)?, 1);
+        assert_eq!(self.invoke(&b, fuel)?, 1);
+        self.begin_shutdown(&a)?;
+        self.begin_registry_shutdown();
+        self.begin_registry_shutdown();
+        assert!(!self.registry_drained());
+        assert_eq!(self.active_tenants(), 2);
+        for handle in [&a, &b] {
+            assert!(self.invoke(handle, fuel).is_err());
+            assert!(self.register_external(handle, 2).is_err());
+            assert!(self.checked_mut(handle)?.durable.enqueue(actor, 2, 2, 1).is_err());
+            assert!(self.destroy(handle).is_err());
+        }
+        assert!(self.admit("new").is_err());
+        assert!(self.admit_tenant_vm("new").is_err());
+        assert!(self.complete_external(&a, &rb).is_err());
+        self.complete_external(&b, &rb)?;
+        self.destroy(&b)?;
+        assert!(!self.registry_drained());
+        assert_eq!(self.active_tenants(), 1);
+        // With an actual free slot, admission must still be denied.
+        assert!(self.admit("close-b").is_err());
+        assert!(self.admit("new").is_err());
+        self.complete_external(&a, &ra)?;
+        assert!(self.destroy(&a).is_err());
+        self.checked_mut(&a)?.durable.finish(ticket)?;
+        self.destroy(&a)?;
+        assert!(self.registry_drained());
+        assert_eq!(self.active_tenants(), 0);
+        assert!(self.admit("close-a").is_err());
+        assert!(self.admit("new").is_err());
+        assert!(self.complete_external(&a, &ra).is_err());
+        self.begin_registry_shutdown();
+        assert!(self.registry_drained());
+        eprintln!("TENANT_REGISTRY_SHUTDOWN_PASS closed_admission=1 dual_drain=1");
         Ok(())
     }
 
