@@ -22,8 +22,24 @@ test('bounded direct-import host bridge executes real project guests',{skip:!req
   }
   const expected=good(files);
   assert.deepEqual(good(files),expected);
-  const shuffled=files.slice().reverse();
-  assert.deepEqual(good(shuffled,4),expected);
+  // Exhaust every ordering of the same five logical records, including
+  // every possible entry index. The compiler must preserve exact output.
+  function* permutations(xs) {
+    if(xs.length===0){yield [];return;}
+    for(let i=0;i<xs.length;i++)
+      for(const rest of permutations(xs.filter((_,j)=>j!==i)))yield [xs[i],...rest];
+  }
+  let permutationsChecked=0;
+  for(const ordered of permutations(files)){
+    assert.deepEqual(good(ordered,ordered.findIndex(([name])=>name==='main.atto')),expected);
+    permutationsChecked++;
+  }
+  assert.equal(permutationsChecked,120);
+  // Same relative imports within a nested logical directory.
+  good(files.map(([name,source])=>['pkg/'+name,source]));
+  // Maximum record count with unused supplied units; no ambient lookup.
+  const extras=Array.from({length:11},(_,i)=>['unused'+i+'.atto','']);
+  assert.deepEqual(good([...files,...extras]),expected);
   for(const [f,e] of [[files.slice(0,4),0],[[...files,['main.atto',main]].flat(),0],
       [[...files,files[0]],0],[[],0],[files,5],[[['../main.atto',main]],0],
       [[['main.atto','\ud800']],0],[[['main.atto','x'.repeat(65536)]],0],
@@ -33,7 +49,7 @@ test('bounded direct-import host bridge executes real project guests',{skip:!req
     assert.equal(r.ok,false);assert.equal('wasm' in r,false);assert.ok(r.diagnostics.length);
     denials++;assert.deepEqual(good(files),expected);
   }
-  assert.deepEqual([positives,denials],[13,10]);
-  console.log(JSON.stringify({status:'PASS',positives,denials,files:5,compiler_sha256:digest,
+  assert.deepEqual([positives,denials],[134,10]);
+  console.log(JSON.stringify({status:'PASS',positives,denials,files:5,permutations:permutationsChecked,max_files:16,compiler_sha256:digest,
     scope:'DIRECT_IMPORT_ONLY',transitive_graph:'NOT_QUALIFIED',replay_guest_executed:0}));
 });
