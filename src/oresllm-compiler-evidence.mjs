@@ -23,6 +23,14 @@ export function semanticCompilerRejection(error) {
   // infrastructure failures merely because they use "forbidden"/"removed"
   // instead of "unsupported". Keep these conditional on compiler-exact and
   // the existing infrastructure-denial screen above.
+  // A typed arithmetic rejection must be a real compiler-stage exit, not
+  // merely diagnostic-looking text. The pinned frontend appends the staged
+  // input basename; allow only the bridge-owned names and no extra lines.
+  if (/^oreslang-llvmc:[ \t]+arithmetic requires int, got (?:bool|string) at byte [0-9]+(?: \[file: source\.(?:atto|ores)\])?[ \t]*\r?\n?$/.test(diagnostics)) {
+    return error.status === 1 && error.signal == null && error.code === undefined &&
+      typeof error.stdout === 'string' && error.stdout.trim() === '' &&
+      typeof error.stderr === 'string' && error.stderr.replace(/\r\n/g,'\n') === diagnostics.replace(/\r\n/g,'\n');
+  }
   return /\b(?:syntax|unexpected|unknown|unbound|unsupported|invalid|expected|literal|identifier|parse|operator|division|separator)\b/i.test(diagnostics) ||
     /\b(?:async|critical|suspends)\b[^\r\n]{0,160}\b(?:modifier|forbidden|removed|disallowed|incompatible)\b/i.test(diagnostics);
 }

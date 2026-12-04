@@ -1,0 +1,80 @@
+name: Sampling quotient and all-divisor reference
+on:
+  pull_request:
+    paths:
+      - 'core/perf_policy.atto'
+      - 'verification/formal/sampling-quotient-bounds.smt2'
+      - 'verification/formal/sampling-remainder-8-v1.smt2'
+      - 'verification/formal/remainder-step-i64.smt2'
+      - 'verification/formal/remainder-induction.smt2'
+      - 'verification/formal/remainder-uniqueness.smt2'
+      - 'tests/remainder_wasm.c'
+      - 'tests/generate-vectors.cjs'
+      - 'tests/verify-wasm.cjs'
+      - 'tests/sampling-all-divisors.cjs'
+      - 'tests/perf-policy-guarded-sampling-reference.cjs'
+      - '.github/workflows/sampling-all-divisors.yml'
+permissions:
+  contents: read
+jobs:
+  sampling-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Verify exact source and replay bounded arithmetic models
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object core/perf_policy.atto)" = '5bec855275bac6313c209d951cc1d797149fa386'
+          test "$(git hash-object verification/formal/sampling-quotient-bounds.smt2)" = '655eddcd6685f371bdfc82e7e31a7e7750d79283'
+          test "$(git hash-object verification/formal/sampling-remainder-8-v1.smt2)" = '49066086c676180dc223da5224085557a1d54307'
+          test "$(git hash-object tests/sampling-all-divisors.cjs)" = '651a3c5914c4d0514f322167a2e9ac7e1b5f761e'
+          test "$(git hash-object tests/perf-policy-guarded-sampling-reference.cjs)" = '12501e6fb602e2c3ae9baa326e608aa4fc712650'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3 clang lld
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat)"
+          for model in verification/formal/sampling-quotient-bounds.smt2 verification/formal/sampling-remainder-8-v1.smt2; do
+            actual="$(z3 -T:30 "$model")"
+            test "$actual" = "$expected"
+            printf '%s\n' "$model" "$actual"
+          done
+          test "$(git hash-object verification/formal/remainder-step-i64.smt2)" = '487e9a6b47e624f3b51d6a90cb3ec36db6b40fbb'
+          test "$(git hash-object verification/formal/remainder-induction.smt2)" = '51deae2bbc28f1b06568971e5b1aaef7cfd083f0'
+          actual="$(z3 -T:30 verification/formal/remainder-step-i64.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          actual="$(z3 -T:30 verification/formal/remainder-induction.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          test "$(git hash-object verification/formal/remainder-uniqueness.smt2)" = '50cf03dc94315affb3e33a9e1261e6041d0036c9'
+          actual="$(z3 -T:30 verification/formal/remainder-uniqueness.smt2)"
+          expected="$(printf '%s\n' unsat unsat unsat sat sat)"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual"
+          node tests/sampling-all-divisors.cjs
+          test "$(git hash-object tests/remainder_wasm.c)" = '100036308ef38f3c926219b49579e6497bcf1a58'
+          test "$(git hash-object tests/generate-vectors.cjs)" = 'f1d3ad14318a1a67ab7b5ad6c3b1155dc5ecb4d2'
+          test "$(git hash-object tests/verify-wasm.cjs)" = '6b26644eff1d5ff7754d8cc539afc50ad7acafb7'
+          work="$(mktemp -d "$RUNNER_TEMP/remainder-reference.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          cp tests/{remainder_wasm.c,generate-vectors.cjs,verify-wasm.cjs,perf-policy-guarded-sampling-reference.cjs} "$work/"
+          clang --version
+          for opt in 0 2; do
+            clang --target=wasm32 -O"$opt" -ffreestanding -fno-builtin -nostdlib -Wl,--no-entry -Wl,--strip-all -Wl,--export=remainder -Wl,--export=sample "$work/remainder_wasm.c" -o "$work/remainder-O$opt.wasm"
+          done
+          node "$work/generate-vectors.cjs" | node "$work/verify-wasm.cjs"
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
