@@ -33,7 +33,15 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  let growth_smoke=all_args.first().map(String::as_str)==Some("--tenant-memory-growth-smoke");
  let fuel_smoke=all_args.first().map(String::as_str)==Some("--tenant-fuel-starvation-smoke");
  let conserve_smoke=all_args.first().map(String::as_str)==Some("--tenant-fuel-conservation-smoke");
- let args=if tenant_smoke || growth_smoke || fuel_smoke || conserve_smoke {&all_args[1..]} else {&all_args[..]};
+ let drop_mode=match all_args.first().map(String::as_str) {
+  Some("--tenant-drop-receipt-smoke")=>Some("receipt"),
+  Some("--tenant-drop-claimed-smoke")=>Some("claimed"),
+  Some("--tenant-drop-waiting-smoke")=>Some("waiting"),
+  Some("--tenant-drop-drained-smoke")=>Some("drained"),
+  Some("--tenant-drop-idle-smoke")=>Some("empty-ledgers"),
+  _=>None,
+ };
+ let args=if tenant_smoke || growth_smoke || fuel_smoke || conserve_smoke || drop_mode.is_some() {&all_args[1..]} else {&all_args[..]};
  if args.len()!=2 && args.len()!=3{
   return Err("usage (insecure debug only): run-aot LOCAL.cwasm INSECURE_DEV_SHA256 [FUEL]".into());
  }
@@ -64,6 +72,14 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  // A guest-supplied pin or self-reported manifest is never sufficient.
  let module=unsafe{Module::deserialize(&engine,&bytes)?};
  profile::check_abi(&module)?;
+ if let Some(mode)=drop_mode {
+  let mut registry=tenant_isolation::TenantRegistry::new(engine,module,2)?;
+  registry.prepare_drop_smoke(mode,fuel)?;
+  eprintln!("TENANT_REGISTRY_DROP_ENTER mode={mode}");
+  drop(registry);
+  println!("TENANT_REGISTRY_DROP_RETURNED mode={mode}");
+  return Ok(());
+ }
  if conserve_smoke {
   // This fixture has a finite, small *lifetime* fuel budget. Host calls each
   // request a larger allowance; a buggy set_fuel(requested) on every call
@@ -129,6 +145,8 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   return Ok(());
  }
  if fuel_smoke {
+  let poll_engine=engine.clone();
+  let poll_module=module.clone();
   // The third invocation is an intentionally nonterminating guest loop.
   // Fuel must interrupt that guest, retire only its Store, and invalidate
   // every handle for its old incarnation. This is a bounded-fuel check,
@@ -241,6 +259,18 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   registry.verify_dual_obligation_lifecycle(fuel)?;
   registry.verify_broker_retirement_races(fuel)?;
   registry.verify_registry_shutdown(fuel)?;
+  // The preceding check permanently closes its registry. Poll on a fresh
+  // guest-backed root rather than reopening the closed one.
+  drop(registry);
+  let mut poll_registry=tenant_isolation::TenantRegistry::new(poll_engine.clone(),poll_module.clone(),2)?;
+  poll_registry.verify_shutdown_poll(fuel)?;
+  #[cfg(unix)]
+  {
+   let mut physical_registry=tenant_isolation::TenantRegistry::new(poll_engine.clone(),poll_module.clone(),2)?;
+   physical_registry.verify_physical_completion_poll(fuel)?;
+   let mut socket_registry=tenant_isolation::TenantRegistry::new(poll_engine,poll_module,2)?;
+   socket_registry.verify_socket_broker(fuel)?;
+  }
   println!("wasmtime_tenant_fuel_starvation=ok");
   return Ok(());
  }

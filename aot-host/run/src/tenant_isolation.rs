@@ -56,6 +56,22 @@ struct Tenant {
     durable: DurableLockQueues,
     // Lifetime authority only; no guest or Store access is carried by receipts.
     completions: CompletionLedger,
+    #[cfg(unix)]
+    pending_read: Option<PendingRead>,
+}
+
+#[cfg(unix)]
+struct PendingRead {
+    receipt: ExternalCompletion,
+    worker: std::thread::JoinHandle<std::io::Result<[u8; 4]>>,
+}
+
+impl Tenant {
+    fn ownership_drained(&self) -> bool {
+        #[cfg(unix)]
+        if self.pending_read.is_some() { return false; }
+        self.durable.drained() && self.completions.is_empty()
+    }
 }
 
 pub struct TenantRegistry {
@@ -67,6 +83,24 @@ pub struct TenantRegistry {
     max_tenants: usize,
     memory_limit_bytes: usize,
     initial_fuel: u64,
+}
+
+// This is an in-process, compiler-free experimental host, not a durable
+// external broker. Dropping a registry with outstanding work is an ownership
+// contract violation. Do not unwind or silently release live Stores: terminate
+// the process instead. Production must supervise the process and reconcile
+// external resources independently; abort is not a physical completion receipt.
+impl Drop for TenantRegistry {
+    fn drop(&mut self) {
+        self.begin_registry_shutdown();
+        if self.tenants.values().any(|tenant|
+            !tenant.ownership_drained())
+        {
+            // No logging, user callback, allocation or blocking I/O in this
+            // fatal path: stderr itself could be locked or backpressured.
+            std::process::abort();
+        }
+    }
 }
 
 fn valid_tenant_id(id: &str) -> bool {
@@ -186,6 +220,8 @@ impl TenantRegistry {
             remaining_fuel,
             durable,
             completions,
+            #[cfg(unix)]
+            pending_read: None,
         });
         self.next_generation = next;
         Ok(handle)
@@ -233,7 +269,7 @@ impl TenantRegistry {
         if outcome.is_err() {
             tenant.durable.quiesce();
             tenant.phase = Phase::Quiescing;
-            if tenant.durable.drained() && tenant.completions.is_empty() {
+            if tenant.ownership_drained() {
                 self.tenants.remove(&handle.id);
             }
         }
@@ -262,6 +298,62 @@ impl TenantRegistry {
         Ok(tenant.completions.complete(receipt)?)
     }
 
+    /// Experimental host-only socket broker: one outstanding read per tenant.
+    /// Worker owns the socket and fixed buffer, never guest memory or a Store.
+    /// The receipt and JoinHandle remain private to the registry. The caller
+    /// cannot settle this owner or detach the worker through this API.
+    #[cfg(unix)]
+    pub(crate) fn start_socket_read(&mut self, handle: &TenantHandle, operation: u64,
+        socket: std::os::unix::net::UnixStream) -> Result<(), Failure>
+    {
+        use std::io::Read;
+        let tenant = self.checked_mut(handle)?;
+        if tenant.phase != Phase::Running || tenant.pending_read.is_some() {
+            return Err("socket read admission closed or busy".into());
+        }
+        socket.set_nonblocking(false)?;
+        socket.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+        let receipt = tenant.completions.register(operation)?;
+        match std::thread::Builder::new().spawn(move || {
+            let mut socket = socket;
+            let mut bytes = [0u8; 4];
+            socket.read_exact(&mut bytes)?;
+            Ok(bytes)
+        }) {
+            Ok(worker) => {
+                tenant.pending_read = Some(PendingRead { receipt, worker });
+                Ok(())
+            }
+            Err(error) => {
+                // Builder::spawn returned no JoinHandle and started no worker.
+                // Its owned closure has been dropped; rollback is safe.
+                tenant.completions.complete(&receipt)?;
+                Err(error.into())
+            }
+        }
+    }
+
+    /// None means no completed read to deliver yet, never a physical ack.
+    /// A joined error (including EOF) is a terminal result, not a live owner.
+    /// Is-finished avoids waiting for ongoing I/O; join may still briefly wait
+    /// for OS thread teardown. This is not a hard-real-time scheduler path.
+    #[cfg(unix)]
+    pub(crate) fn poll_socket_read(&mut self, handle: &TenantHandle)
+        -> Result<Option<std::io::Result<[u8; 4]>>, Failure>
+    {
+        let tenant = self.checked_mut(handle)?;
+        if !tenant.pending_read.as_ref().is_some_and(|p| p.worker.is_finished()) {
+            return Ok(None);
+        }
+        let PendingRead { receipt, worker } = tenant.pending_read.take().expect("checked pending read");
+        let outcome = worker.join().unwrap_or_else(|_| Err(std::io::Error::other("socket worker panicked")));
+        // Only after join returns can the ledger release physical ownership.
+        // An unexpected ledger mismatch retains remaining debt, never invents
+        // a successful receipt or permits a live worker to escape.
+        tenant.completions.complete(&receipt)?;
+        Ok(Some(outcome))
+    }
+
     /// Permanently close registry-wide admission and all existing tenants.
     /// Idempotent; does not erase accepted work or release external owners.
     /// Broker must retain this registry and complete all obligations before drop.
@@ -271,6 +363,18 @@ impl TenantRegistry {
             tenant.durable.quiesce();
             tenant.phase = Phase::Quiescing;
         }
+    }
+
+    /// Close admission, retire only debt-free tenants, and report how many
+    /// remain. This retryable shutdown step never waits for external debt.
+    /// Destruction of idle Stores itself is not a hard-real-time operation. The caller
+    /// retains ownership and must continue serving trusted completions.
+    /// No timeout or logical failure can substitute for physical completion.
+    pub(crate) fn poll_registry_shutdown(&mut self) -> usize {
+        self.begin_registry_shutdown();
+        self.tenants.retain(|_, tenant|
+            !tenant.ownership_drained());
+        self.tenants.len()
     }
 
     pub(crate) fn registry_drained(&self) -> bool {
@@ -292,7 +396,7 @@ impl TenantRegistry {
         if tenant.phase != Phase::Quiescing {
             return Err("tenant must quiesce before destruction".into());
         }
-        if !tenant.durable.drained() || !tenant.completions.is_empty() {
+        if !tenant.ownership_drained() {
             return Err("tenant has unretired queue work or external completion owners".into());
         }
         // This registry is synchronously borrowed via &mut self: destruction
@@ -541,6 +645,185 @@ impl TenantRegistry {
         self.begin_registry_shutdown();
         assert!(self.registry_drained());
         eprintln!("TENANT_REGISTRY_SHUTDOWN_PASS closed_admission=1 dual_drain=1");
+        Ok(())
+    }
+
+    // Guest-backed recovery path: poll must preserve both kinds of debt,
+    // retire idle tenants independently, and never reopen admission.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_shutdown_poll(&mut self, fuel: u64) -> Result<(), Failure> {
+        use crate::durable_lock_queues::ActorKey;
+        assert_eq!(self.active_tenants(), 0);
+        let a = self.admit("poll-owner")?;
+        let b = self.admit("poll-idle")?;
+        let receipt = self.register_external(&a, 1)?;
+        let actor = ActorKey::host_issued(1, 1)?;
+        let (head, _) = self.checked_mut(&a)?.durable.enqueue(actor, 1, 1, 1)?;
+        let (waiter, _) = self.checked_mut(&a)?.durable.enqueue(actor, 1, 2, 1)?;
+        assert!(self.checked_mut(&a)?.durable.claim(head)?);
+        assert_eq!(self.invoke(&a, fuel)?, 1);
+        assert_eq!(self.invoke(&b, fuel)?, 1);
+        assert_eq!(self.poll_registry_shutdown(), 1);
+        assert_eq!(self.poll_registry_shutdown(), 1);
+        assert!(self.checked_mut(&b).is_err());
+        assert!(!self.registry_drained());
+        assert!(self.admit("poll-idle").is_err());
+        assert!(self.register_external(&a, 2).is_err());
+        assert!(self.invoke(&a, fuel).is_err());
+        let before = self.checked_mut(&a)?.durable.snapshot();
+        assert_eq!(self.poll_registry_shutdown(), 1);
+        assert_eq!(self.checked_mut(&a)?.durable.snapshot(), before);
+        self.checked_mut(&a)?.durable.cancel_waiter(waiter)?;
+        assert_eq!(self.poll_registry_shutdown(), 1);
+        self.checked_mut(&a)?.durable.finish(head)?;
+        assert_eq!(self.poll_registry_shutdown(), 1);
+        self.complete_external(&a, &receipt)?;
+        assert_eq!(self.poll_registry_shutdown(), 0);
+        assert!(self.registry_drained());
+        assert_eq!(self.poll_registry_shutdown(), 0);
+        assert!(self.complete_external(&a, &receipt).is_err());
+        assert!(self.admit("poll-owner").is_err());
+        eprintln!("TENANT_REGISTRY_POLL_PASS idle_retired=1 debt_preserved=1");
+        Ok(())
+    }
+
+    // This is an actual host-side asynchronous physical operation, not a
+    // guest import or a production broker. The scoped worker owns its socket
+    // and buffer; the Store never crosses the thread boundary. Only successful
+    // join plus result validation authorizes trusted settlement.
+    #[cfg(all(unix, oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_physical_completion_poll(&mut self, fuel: u64) -> Result<(), Failure> {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let owner = self.admit("physical-owner")?;
+        let idle = self.admit("physical-idle")?;
+        assert_eq!(self.invoke(&owner, fuel)?, 1);
+        assert_eq!(self.invoke(&idle, fuel)?, 1);
+        let (mut reader, mut writer) = UnixStream::pair()?;
+        reader.set_read_timeout(Some(Duration::from_secs(10)))?;
+        writer.set_write_timeout(Some(Duration::from_secs(10)))?;
+        // Register before launching external work; no work starts if
+        // admission is denied. The physical operation owns only host bytes.
+        let receipt = self.register_external(&owner, 1)?;
+        std::thread::scope(|scope| -> Result<(), Failure> {
+            let (started_tx, started_rx) = mpsc::sync_channel(1);
+            let (done_tx, done_rx) = mpsc::sync_channel(1);
+            let worker = scope.spawn(move || -> std::io::Result<[u8; 4]> {
+                let mut bytes = [0u8; 4];
+                started_tx.send(()).map_err(|_| std::io::Error::other("start receiver closed"))?;
+                reader.read_exact(&mut bytes)?;
+                done_tx.send(()).map_err(|_| std::io::Error::other("completion receiver closed"))?;
+                Ok(bytes)
+            });
+            started_rx.recv_timeout(Duration::from_secs(5))?;
+            // No bytes sent: operation cannot have succeeded. Logical close,
+            // a dropped handle or a poll is not a physical completion.
+            assert_eq!(self.poll_registry_shutdown(), 1);
+            assert!(self.checked_mut(&idle).is_err());
+            assert!(self.destroy(&owner).is_err());
+            assert!(self.register_external(&owner, 2).is_err());
+            assert!(matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            assert_eq!(self.poll_registry_shutdown(), 1);
+            writer.write_all(b"atto")?;
+            done_rx.recv_timeout(Duration::from_secs(5))?;
+            let bytes = worker.join().map_err(|_| "physical worker panicked")??;
+            assert_eq!(&bytes, b"atto");
+            // Only the trusted host settles the receipt, after the worker
+            // has exited, so its buffer and socket are no longer live.
+            self.complete_external(&owner, &receipt)?;
+            assert_eq!(self.poll_registry_shutdown(), 0);
+            assert!(self.registry_drained());
+            assert!(self.complete_external(&owner, &receipt).is_err());
+            Ok(())
+        })?;
+        eprintln!("TENANT_PHYSICAL_COMPLETION_PASS socket_read=1 joined=1");
+        Ok(())
+    }
+
+    // Actual bounded broker exercises success, EOF, duplicate admission and
+    // permanent shutdown. EOF is a real terminal failure, not cancellation.
+    #[cfg(all(unix, oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_socket_broker(&mut self, fuel: u64) -> Result<(), Failure> {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+        let a = self.admit("broker-success")?;
+        let b = self.admit("broker-eof")?;
+        assert_eq!(self.invoke(&a, fuel)?, 1);
+        assert_eq!(self.invoke(&b, fuel)?, 1);
+        let (ra, mut wa) = UnixStream::pair()?;
+        let (rb, wb) = UnixStream::pair()?;
+        self.start_socket_read(&a, 1, ra)?;
+        self.start_socket_read(&b, 1, rb)?;
+        let (duplicate, _peer) = UnixStream::pair()?;
+        assert!(self.start_socket_read(&a, 2, duplicate).is_err());
+        assert!(self.poll_socket_read(&a)?.is_none());
+        assert!(self.poll_socket_read(&b)?.is_none());
+        assert_eq!(self.poll_registry_shutdown(), 2);
+        assert!(self.destroy(&a).is_err());
+        assert!(self.destroy(&b).is_err());
+        let (late, _peer) = UnixStream::pair()?;
+        assert!(self.start_socket_read(&a, 3, late).is_err());
+        wa.write_all(b"atto")?;
+        drop(wb);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut finished = 0;
+        for (handle, success) in [(&a, true), (&b, false)] {
+            let result = loop {
+                if let Some(result) = self.poll_socket_read(handle)? { break result; }
+                if Instant::now() >= deadline { return Err("socket broker did not terminate".into()); }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            if success { assert_eq!(result?, *b"atto"); }
+            else { assert_eq!(result.expect_err("EOF must fail").kind(), std::io::ErrorKind::UnexpectedEof); }
+            assert!(self.poll_socket_read(handle)?.is_none());
+            finished += 1;
+        }
+        assert_eq!(finished, 2);
+        assert_eq!(self.poll_registry_shutdown(), 0);
+        assert!(self.registry_drained());
+        assert!(self.poll_socket_read(&a).is_err());
+        eprintln!("TENANT_SOCKET_BROKER_PASS success=1 eof=1 joined=2");
+        Ok(())
+    }
+
+    // Debug-only subprocess fixture. The ordinary return path must be
+    // unreachable when either ownership ledger still has debt.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn prepare_drop_smoke(&mut self, mode: &str, fuel: u64) -> Result<(), Failure> {
+        use crate::durable_lock_queues::ActorKey;
+        let owner = self.admit("drop-owner")?;
+        if self.invoke(&owner, fuel)? != 1 {
+            return Err("drop fixture requires counter guest".into());
+        }
+        let actor = ActorKey::host_issued(1, 1)?;
+        match mode {
+            "receipt" => {
+                let _receipt = self.register_external(&owner, 1)?;
+                // A dropped receipt cannot silently settle its registered debt.
+            }
+            "claimed" => {
+                let (ticket, _) = self.checked_mut(&owner)?.durable.enqueue(actor, 1, 1, 1)?;
+                assert!(self.checked_mut(&owner)?.durable.claim(ticket)?);
+            }
+            "waiting" => {
+                let _ticket = self.checked_mut(&owner)?.durable.enqueue(actor, 1, 1, 1)?;
+            }
+            "drained" => {
+                let receipt = self.register_external(&owner, 1)?;
+                let (ticket, _) = self.checked_mut(&owner)?.durable.enqueue(actor, 1, 1, 1)?;
+                assert!(self.checked_mut(&owner)?.durable.claim(ticket)?);
+                self.begin_registry_shutdown();
+                self.complete_external(&owner, &receipt)?;
+                self.checked_mut(&owner)?.durable.finish(ticket)?;
+                self.destroy(&owner)?;
+                assert!(self.registry_drained());
+            }
+            "empty-ledgers" => { /* a live but idle Store is safe to drop */ }
+            _ => return Err("unknown drop smoke mode".into()),
+        }
         Ok(())
     }
 
