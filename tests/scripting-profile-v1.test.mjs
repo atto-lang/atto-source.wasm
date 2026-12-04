@@ -171,3 +171,56 @@ test('code body lengths cannot escape the original code section', async () => {
   const malformed = module({ types: [fn([], [])], funcs: [0], codes: [[100, 0, 0x0b]] });
   assert.equal(await code(() => prepareScript(malformed)), 'E_SCRIPT_MALFORMED');
 });
+
+test('instance lifetime fuel cannot refill across successful or exhausted calls', async () => {
+  const host = createScriptHost({ lifetimeFuel: 10n });
+  const sum = await host.load(SUM);
+  assert.equal(sum.remainingLifetimeFuel, 10n);
+  assert.equal(sum.call('sum', [3n]).fuelUsed, 4n);
+  assert.equal(sum.remainingLifetimeFuel, 6n);
+  assert.equal(await code(() => sum.call('sum', [3n], { fuel: 2n })), 'E_SCRIPT_FUEL');
+  assert.equal(sum.remainingLifetimeFuel, 4n);
+  assert.equal(sum.call('sum', [3n], { fuel: (1n << 63n) - 1n }).fuelUsed, 4n);
+  for (let i = 0; i < 32; i++) {
+    assert.equal(await code(() => sum.call('sum', [1n], { fuel: 100n })), 'E_SCRIPT_LIFETIME_FUEL');
+    assert.equal(sum.remainingLifetimeFuel, 0n);
+  }
+  const peer = await host.load(SUM);
+  assert.equal(peer.remainingLifetimeFuel, 10n);
+  assert.equal(peer.call('sum', [1n]).fuelUsed, 2n);
+  assert.equal(peer.remainingLifetimeFuel, 8n);
+});
+test('lifetime exhaustion during infinite loop is terminal', async () => {
+  const spin = await createScriptHost({ lifetimeFuel: 7n }).load(SPIN);
+  assert.equal(await code(() => spin.call('spin', [], { fuel: 1000n })), 'E_SCRIPT_LIFETIME_FUEL');
+  assert.equal(spin.remainingLifetimeFuel, 0n);
+  assert.equal(await code(() => spin.call('spin')), 'E_SCRIPT_LIFETIME_FUEL');
+});
+test('ordinary guest and host traps debit lifetime fuel', async () => {
+  const boom = await createScriptHost({ lifetimeFuel: 2n }).load(TRAP);
+  for (const left of [1n, 0n]) {
+    assert.equal(await code(() => boom.call('boom')), 'E_SCRIPT_TRAP');
+    assert.equal(boom.remainingLifetimeFuel, left);
+  }
+  assert.equal(await code(() => boom.call('boom')), 'E_SCRIPT_LIFETIME_FUEL');
+  const script = await createScriptHost({ lifetimeFuel: 2n, grants: {
+    get: { params: ['i64'], results: ['i64'], fn: () => { throw new Error('denied'); } },
+    log: { params: ['i64'], results: [], fn() {} },
+  }}).load(HOSTED);
+  for (const left of [1n, 0n]) {
+    assert.equal(await code(() => script.call('bump', [1n])), 'E_SCRIPT_HOST');
+    assert.equal(script.remainingLifetimeFuel, left);
+  }
+  assert.equal(await code(() => script.call('bump', [1n])), 'E_SCRIPT_LIFETIME_FUEL');
+});
+test('invalid lifetime configuration and zero invocation fuel fail closed', async () => {
+  for (const lifetimeFuel of [0n, -1n, 100000001n, 1, NaN])
+    assert.throws(() => createScriptHost({ lifetimeFuel }), TypeError);
+  const script = await createScriptHost({ lifetimeFuel: 4n }).load(SUM);
+  assert.equal(await code(() => script.call('sum', [3n], { fuel: 0n })), 'E_SCRIPT_FUEL');
+  assert.equal(script.remainingLifetimeFuel, 4n);
+  assert.throws(() => script.call('sum', [3n], { fuel: -1n }), TypeError);
+  assert.equal(script.remainingLifetimeFuel, 4n);
+  assert.equal(script.call('sum', [3n]).fuelUsed, 4n);
+  assert.equal(script.remainingLifetimeFuel, 0n);
+});

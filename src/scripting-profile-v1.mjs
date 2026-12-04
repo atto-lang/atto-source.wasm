@@ -337,8 +337,11 @@ export function prepareScript(input, { grants = {}, maxMemoryPages = 16 } = {}) 
 }
 
 /** Embedder entry point. */
-export function createScriptHost({ grants = {}, maxMemoryPages = 16, defaultFuel = 1_000_000n } = {}) {
+export function createScriptHost({ grants = {}, maxMemoryPages = 16, defaultFuel = 1_000_000n, lifetimeFuel = null } = {}) {
   requireFuel(defaultFuel);
+  if (lifetimeFuel !== null && (typeof lifetimeFuel !== 'bigint' || lifetimeFuel < 1n || lifetimeFuel > 100_000_000n)) {
+    throw new TypeError('lifetimeFuel must be null or a bigint in [1, 100000000]');
+  }
   requireMemoryLimit(maxMemoryPages);
   for (const [name, g] of Object.entries(grants)) {
     if (typeof g?.fn !== 'function') throw new TypeError(`grant ${name} needs fn`);
@@ -347,6 +350,7 @@ export function createScriptHost({ grants = {}, maxMemoryPages = 16, defaultFuel
     async load(input) {
       const prepared = prepareScript(input, { grants, maxMemoryPages });
       let active = false;
+      let remaining = lifetimeFuel;
       const hostImports = {};
       for (const name of prepared.imports) {
         const g = grants[name];
@@ -366,23 +370,38 @@ export function createScriptHost({ grants = {}, maxMemoryPages = 16, defaultFuel
       const fuel = instance.exports[FUEL_EXPORT];
       return Object.freeze({
         exports: Object.freeze([...prepared.callable]),
+        get remainingLifetimeFuel() { return remaining; },
         call(name, args = [], { fuel: budget = defaultFuel } = {}) {
           if (!prepared.callable.includes(name)) throw new ScriptError('E_SCRIPT_EXPORT', `no callable i64 export ${name}`);
           if (active || reentered) throw new ScriptError('E_SCRIPT_REENTRY', 'script is already running');
           requireFuel(budget); // WebAssembly.Global would silently wrap oversized BigInts.
-          fuel.value = budget;
+          if (remaining === 0n) throw new ScriptError('E_SCRIPT_LIFETIME_FUEL', 'instance lifetime fuel exhausted');
+          const granted = remaining === null || budget <= remaining ? budget : remaining;
+          fuel.value = granted;
           active = true;
           try {
             const value = instance.exports[name](...args.map((a) => BigInt.asIntN(64, BigInt(a))));
-            return { value, fuelUsed: budget - fuel.value };
+            return { value, fuelUsed: granted - fuel.value };
           } catch (e) {
             if (e instanceof ScriptError) throw e;
-            if (fuel.value < 0n) throw new ScriptError('E_SCRIPT_FUEL', `fuel exhausted after ${budget} units`);
+            if (fuel.value < 0n) {
+              throw new ScriptError(remaining !== null && granted === remaining ? 'E_SCRIPT_LIFETIME_FUEL' : 'E_SCRIPT_FUEL', `fuel exhausted after ${granted} units`);
+            }
             if (e instanceof RangeError) throw new ScriptError('E_SCRIPT_STACK', 'guest call stack exhausted');
             if (e instanceof WebAssembly.RuntimeError) throw new ScriptError('E_SCRIPT_TRAP', e.message);
             throw new ScriptError('E_SCRIPT_HOST', e?.message ?? String(e));
           } finally {
-            active = false;
+            try {
+              if (remaining !== null) {
+                const unused = fuel.value;
+                if (unused > granted || unused < -1n) {
+                  remaining = 0n;
+                  throw new ScriptError('E_SCRIPT_FUEL_ACCOUNTING', 'invalid metering receipt');
+                }
+                // A denied extra charge executes no guest instruction.
+                remaining -= granted - (unused < 0n ? 0n : unused);
+              }
+            } finally { active = false; }
           }
         },
       });

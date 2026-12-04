@@ -70,3 +70,7 @@ script.call('on_event', [7n], { fuel: 10_000n });
 ### Fuel authority hardening
 
 Each admitted host invocation must use a bigint in the nonnegative signed i64 range (0 through 2^63 - 1); oversized values are rejected rather than silently wrapped by the Wasm global assignment. The original module must validate before rewritten bytes are published, so previously invalid global indices cannot acquire access to the injected metering global. Code-body lengths are bounded by their original section. Invalid memory-limit configuration fails closed. Fuel is **per invocation**, not a lifetime actor quota; host capability duration, dynamic instruction costs (including bulk operations), OS isolation, and cross-invocation lifetime accounting require separate controls. No parity or production-isolation claim follows from this opt-in profile alone.
+
+### Optional instance lifetime fuel
+
+`createScriptHost({ lifetimeFuel: 100n })` gives each loaded instance an independent allowance of 100 metered function entries/loop headers, bounded to 1–100,000,000. Null preserves the per-call profile. Each call receives min(requested, remaining); the finally path debits consumed units on success and on exceptions, treating -1 as a denied-charge sentinel. Exhaustion permanently rejects calls with E_SCRIPT_LIFETIME_FUEL. Loading a new instance remains trusted host authority, not an actor-wide or host-wide quota. No fixed recursion-depth, weighted instruction, or isolation proof is claimed.
