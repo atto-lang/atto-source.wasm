@@ -1,7 +1,7 @@
 // HOST-ONLY diagnostic classifier controls, not native Wasm guest execution.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assertPinnedCompilerSha256,semanticCompilerRejection} from '../src/oresllm-compiler-evidence.mjs';
+import {assertPinnedCompilerSha256,semanticCompilerRejection,exactScalarTypeRejection} from '../src/oresllm-compiler-evidence.mjs';
 const good='a'.repeat(64);
 test('canonical 64-char lowercase compiler binary pin accepted',()=>{
  assert.equal(assertPinnedCompilerSha256(good),good);
@@ -102,4 +102,17 @@ test('typed scalar rejection requires real compiler process evidence and exact s
  ]) assert.equal(semanticCompilerRejection(make(diagnostic)),false,diagnostic);
  assert.equal(semanticCompilerRejection(new Error('command failed (/tmp/compiler-exact): '+observed)),false);
  assert.equal(semanticCompilerRejection(Object.assign(new Error('command failed (clang): '+observed),{status:1,signal:null,stdout:'',stderr:observed})),false);
+});
+
+test('independent staged Boolean diagnostic requires matching process evidence',()=>{
+ const stderr='oreslang-llvmc: arithmetic requires int, got bool at byte 34 [file: source.atto]\n';
+ const front={status:1,signal:null,stdout:'',stderr};
+ const bridge={...front,message:'command failed (/tmp/compiler-exact): '+stderr};
+ assert.equal(exactScalarTypeRejection(bridge,front),true);
+ for(const delta of [{status:0},{status:124},{signal:'SIGKILL'},{code:'EACCES'},{cause:new Error('spawn')},{stdout:'partial IR'},{stderr:stderr+'extra'},{message:bridge.message+'extra'},{message:'command failed (clang): '+stderr}])
+   assert.equal(exactScalarTypeRejection({...bridge,...delta},front),false);
+ for(const delta of [{status:124},{signal:'SIGTERM'},{error:new Error('timeout')},{stdout:'partial IR'},{stderr:stderr.replace('34','35')},{stderr:stderr.replace('source.atto','main.atto')}])
+   assert.equal(exactScalarTypeRejection(bridge,{...front,...delta}),false);
+ for(const bad of [stderr.replace('bool','string'),stderr.replace('34','-1'),stderr.replace('source.atto','../source.atto'),stderr+'extra',stderr.replace(' [file: source.atto]','')])
+   assert.equal(exactScalarTypeRejection({...bridge,stderr:bad,message:'command failed (/tmp/compiler-exact): '+bad},{...front,stderr:bad}),false);
 });

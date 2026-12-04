@@ -11,7 +11,7 @@ import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {compileOresToWasm,readBoundedRegularFile} from "../scripts/compile-ores.mjs";
 import {assertNativeFrontendRejection} from "../scripts/verify-real-compiler.mjs";
-import {semanticCompilerRejection} from "../src/oresllm-compiler-evidence.mjs";
+import {semanticCompilerRejection,exactScalarTypeRejection} from "../src/oresllm-compiler-evidence.mjs";
 
 const historicalV4=readFileSync(new URL("../contracts/parity/portable-scalar-v4-20261119.json",import.meta.url));
 const manifestBytes=readFileSync(new URL("../contracts/parity/portable-scalar-v5-20261120.json",import.meta.url));
@@ -68,7 +68,23 @@ async function guest(t,x,kind,returnKeyword="return"){
       encoding:"utf8",timeout:30000,maxBuffer:4*1024*1024,
       env:{PATH:process.env.PATH??"/usr/bin:/bin",LANG:"C.UTF-8",LC_ALL:"C.UTF-8"}});
     assertNativeFrontendRejection(result);
+    let independent = null;
+    if (x.id === "bool-double-caret") {
+      // Match the production bridge's staged basename and compiler flags.
+      const staged = join(dir,"source.atto");
+      await writeFile(staged,bytes,{flag:"wx",mode:0o400});
+      independent = spawnSync(exactCompiler,["--tree-shake","--tree-shake-root=main","--target=wasm32",staged],{
+        cwd:dir,encoding:"utf8",timeout:30000,maxBuffer:4*1024*1024,
+        env:{PATH:process.env.PATH??"/usr/bin:/bin",LANG:"C.UTF-8",LC_ALL:"C.UTF-8"}});
+      assertNativeFrontendRejection(independent);
+      assert.equal(hash((await readBoundedRegularFile(exactCompiler,256*1024*1024)).bytes),compilerSha256);
+      assert.deepEqual(await readFile(staged),bytes);
+    }
     await assert.rejects(go(),error=>{
+      if (independent) {
+        assert.ok(exactScalarTypeRejection(error,independent),"independent Boolean diagnostic mismatch");
+        return true;
+      }
       assert.ok(semanticCompilerRejection(error) ||
         (["removed-percent-new","invalid-infix-return-caret","spaced-carets"].includes(x.id) &&
          String(error?.message).includes("ATTO_REMOVED_OPERATOR")),
