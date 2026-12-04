@@ -380,26 +380,29 @@ fi
 
 # Run destructive Drop probes only in isolated child processes. Require
 # SIGABRT and the specific guard marker, never an unrelated trap or timeout.
-python3 - "$runner" "$tmp/tenant-fuel-starvation.cwasm" "$spin_pin" <<'PY'
-import resource
-import signal
-import subprocess
-import sys
-
-resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-runner, artifact, pin = sys.argv[1:]
-for mode in ("receipt", "claimed", "waiting", "drained", "idle"):
-    result = subprocess.run([runner, f"--tenant-drop-{mode}-smoke", artifact, pin, "1000000"],
-                            capture_output=True, text=True, timeout=15)
-    if mode in ("receipt", "claimed", "waiting"):
-        assert result.returncode == -signal.SIGABRT, (mode, result.returncode, result.stderr)
-        assert f"TENANT_REGISTRY_DROP_ENTER mode={mode}" in result.stderr, (mode, result.stderr)
-        assert "TENANT_REGISTRY_DROP_RETURNED" not in result.stdout, mode
-    else:
-        assert result.returncode == 0, (mode, result.returncode, result.stderr)
-        assert "TENANT_REGISTRY_DROP_RETURNED" in result.stdout, mode
-        assert "TENANT_REGISTRY_DROP_ENTER" in result.stderr, mode
-print("TENANT_REGISTRY_DROP_PASS fail_stop=3 clean=2")
-PY
+(
+ulimit -c 0
+node --input-type=module - "$runner" "$tmp/tenant-fuel-starvation.cwasm" "$spin_pin" <<'JS'
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+const [runner, artifact, pin] = process.argv.slice(2);
+for (const mode of ['receipt','claimed','waiting','drained','idle']) {
+  const result = spawnSync(runner, [`--tenant-drop-${mode}-smoke`, artifact, pin, '1000000'],
+    {encoding:'utf8', timeout:15000, maxBuffer:1048576});
+  assert.ifError(result.error);
+  assert.ok(result.stderr.includes(`TENANT_REGISTRY_DROP_ENTER mode=${mode}`), mode);
+  if (['receipt','claimed','waiting'].includes(mode)) {
+    assert.equal(result.signal, 'SIGABRT', mode);
+    assert.equal(result.status, null, mode);
+    assert.ok(!result.stdout.includes('TENANT_REGISTRY_DROP_RETURNED'), mode);
+  } else {
+    assert.equal(result.status, 0, mode);
+    assert.equal(result.signal, null, mode);
+    assert.ok(result.stdout.includes(`TENANT_REGISTRY_DROP_RETURNED mode=${mode}`), mode);
+  }
+}
+console.log('TENANT_REGISTRY_DROP_PASS fail_stop=3 clean=2');
+JS
+)
 
 echo 'AOT smoke: positive scalars, strict policy negatives, tenant store/memory-growth/fuel isolation and release-mode denial passed'
