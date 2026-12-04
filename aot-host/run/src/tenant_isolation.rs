@@ -282,6 +282,96 @@ impl TenantRegistry {
         Ok(())
     }
 
+
+    // Debug smoke only: real Store lifecycle with BOTH ownership ledgers
+    // populated. Exercise shutdown and actual guest fuel traps, draining
+    // in either order. No concurrency or physical I/O authorization.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_dual_obligation_lifecycle(&mut self, fuel: u64) -> Result<(), Failure> {
+        use crate::durable_lock_queues::ActorKey;
+        let mut histories = 0;
+        for round in 0..16u64 {
+            for fault in [false, true] {
+                for receipt_first in [false, true] {
+                    assert_eq!(self.active_tenants(), 0);
+                    let owner = self.admit("dual-owner")?;
+                    let peer = self.admit("dual-peer")?;
+                    let operation = round + 1;
+                    let actor = ActorKey::host_issued(1, operation)?;
+                    let receipt = self.register_external(&owner, operation)?;
+                    let foreign = self.register_external(&peer, operation)?;
+                    let (ticket, head) = self.checked_mut(&owner)?.durable.enqueue(actor, 1, operation, 8)?;
+                    assert!(head);
+                    assert!(self.checked_mut(&owner)?.durable.claim(ticket)?);
+                    assert_eq!(self.invoke(&owner, fuel)?, 1);
+                    assert_eq!(self.invoke(&peer, fuel)?, 1);
+                    if fault {
+                        assert_eq!(self.invoke(&owner, fuel)?, 2);
+                        let err = self.invoke(&owner, fuel).expect_err("expected real fuel trap");
+                        let mut cause: Option<&(dyn Error + 'static)> = Some(err.as_ref());
+                        let mut fuel_trap = false;
+                        while let Some(e) = cause {
+                            let msg = e.to_string().to_ascii_lowercase();
+                            fuel_trap |= msg.contains("all fuel consumed") || msg.contains("out of fuel");
+                            cause = e.source();
+                        }
+                        assert!(fuel_trap, "wrong failure: {err}");
+                    } else {
+                        self.begin_shutdown(&owner)?;
+                    }
+                    assert_eq!(self.active_tenants(), 2);
+                    assert!(self.destroy(&owner).is_err());
+                    assert!(self.admit("dual-owner").is_err());
+                    assert!(self.admit("extra").is_err());
+                    assert!(self.invoke(&owner, fuel).is_err());
+                    assert!(self.register_external(&owner, operation + 100).is_err());
+                    assert!(self.checked_mut(&owner)?.durable.enqueue(actor, 2, operation + 100, 8).is_err());
+                    assert!(self.complete_external(&owner, &foreign).is_err());
+                    let snap = self.checked_mut(&owner)?.durable.snapshot();
+                    assert_eq!((snap.entries, snap.bytes, snap.locks, snap.running_actors, snap.accepting), (1, 8, 1, 1, false));
+                    if receipt_first {
+                        self.complete_external(&owner, &receipt)?;
+                        assert!(self.complete_external(&owner, &receipt).is_err());
+                        assert!(self.destroy(&owner).is_err());
+                        assert_eq!(self.checked_mut(&owner)?.durable.finish(ticket)?, None);
+                    } else {
+                        assert_eq!(self.checked_mut(&owner)?.durable.finish(ticket)?, None);
+                        assert!(self.checked_mut(&owner)?.durable.drained());
+                        assert!(self.destroy(&owner).is_err());
+                        self.complete_external(&owner, &receipt)?;
+                        assert!(self.complete_external(&owner, &receipt).is_err());
+                    }
+                    assert_eq!(self.active_tenants(), 2);
+                    assert!(self.checked_mut(&owner)?.durable.drained());
+                    self.destroy(&owner)?;
+                    assert_eq!(self.active_tenants(), 1);
+                    let fresh = self.admit("dual-owner")?;
+                    let fresh_receipt = self.register_external(&fresh, operation)?;
+                    let (fresh_ticket, _) = self.checked_mut(&fresh)?.durable.enqueue(actor, 1, operation, 8)?;
+                    assert!(self.complete_external(&fresh, &receipt).is_err());
+                    assert!(self.complete_external(&owner, &fresh_receipt).is_err());
+                    assert!(self.checked_mut(&fresh)?.durable.claim(ticket).is_err());
+                    assert!(self.checked_mut(&fresh)?.durable.claim(fresh_ticket)?);
+                    assert_eq!(self.invoke(&fresh, fuel)?, 1);
+                    assert_eq!(self.invoke(&peer, fuel)?, 2);
+                    self.begin_shutdown(&fresh)?;
+                    self.complete_external(&fresh, &fresh_receipt)?;
+                    assert!(self.destroy(&fresh).is_err());
+                    self.checked_mut(&fresh)?.durable.finish(fresh_ticket)?;
+                    self.destroy(&fresh)?;
+                    self.begin_shutdown(&peer)?;
+                    self.complete_external(&peer, &foreign)?;
+                    self.destroy(&peer)?;
+                    assert_eq!(self.active_tenants(), 0);
+                    histories += 1;
+                }
+            }
+        }
+        assert_eq!(histories, 64);
+        eprintln!("TENANT_DUAL_OBLIGATION_PASS histories=64 guest_faults=32 drain_orders=2");
+        Ok(())
+    }
+
     pub fn active_tenants(&self) -> usize {
         self.tenants.len()
     }
