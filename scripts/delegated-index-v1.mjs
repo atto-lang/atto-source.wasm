@@ -17,7 +17,7 @@ export function validateIndexUnit(unit) {
 export function validateDelegatedIndexFacts(bytes,unit,sourceSha256) {
   validateIndexUnit(unit);
   if(!Buffer.isBuffer(bytes)||bytes.length===0||bytes.length>LIMIT||
-     bytes[bytes.length-1]!==10||!/^[a-f0-9]{64}$/.test(sourceSha256))
+     bytes[bytes.length-1]!==10||typeof sourceSha256!=='string'||!/^[a-f0-9]{64}$/.test(sourceSha256))
     throw Error('invalid delegated index receipt framing');
   const jsonl=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
   const lines=jsonl.slice(0,-1).split('\n');
@@ -52,7 +52,7 @@ const CFG_LIMIT=1024*1024;
 export function validateDelegatedIndexCfg(bytes,unit,sourceSha256) {
   validateIndexUnit(unit);
   if(!Buffer.isBuffer(bytes)||bytes.length===0||bytes.length>CFG_LIMIT||
-     bytes[bytes.length-1]!==10||!/^[a-f0-9]{64}$/.test(sourceSha256))
+     bytes[bytes.length-1]!==10||typeof sourceSha256!=='string'||!/^[a-f0-9]{64}$/.test(sourceSha256))
     throw Error('invalid delegated CFG receipt framing');
   const json=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
   const h=JSON.parse(json);
