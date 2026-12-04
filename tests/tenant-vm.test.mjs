@@ -54,3 +54,54 @@ test("isolate capabilities are identity-based, not reconstructible", () => {
   vm.beginShutdown(a); vm.completeShutdown(a); vm.destroy(a);
   assert.throws(() => vm.start(a), /stale/);
 });
+
+test("trapped worker retires its own tenant before replacement and preserves peer", async () => {
+  // Valid Wasm with an unreachable instruction, not a malformed input.
+  const trap=PURE_CORE.slice();
+  trap[trap.length-3]=0; trap[trap.length-2]=1;
+  assert.equal(WebAssembly.validate(trap),true);
+  const vm=new OresVM({maxTenants:2,maxWorkers:2});
+  const foreignVm=new OresVM({maxTenants:1,maxWorkers:1});
+  const foreign=foreignVm.createIsolate({tenantId:"same"});
+  foreignVm.start(foreign);
+  const peer=vm.createIsolate({tenantId:"peer"});
+  vm.start(peer);
+  let prior;
+  for(let i=0;i<8;i++){
+    const old=vm.createIsolate({tenantId:"same"});
+    vm.start(old);
+    assert.throws(()=>vm.snapshot(foreign),/stale or foreign/);
+    await assert.rejects(vm.runGuest(foreign,PURE_CORE),/stale or foreign/);
+    if(prior){
+      assert.throws(()=>vm.snapshot(prior),/stale or foreign/);
+      assert.throws(()=>vm.beginShutdown(prior),/stale or foreign/);
+      await assert.rejects(vm.runGuest(prior,PURE_CORE),/stale or foreign/);
+    }
+    const failed=vm.runGuest(old,trap);
+    const rejection=assert.rejects(failed,/guest rejected or failed.*unreachable/i);
+    const healthy=vm.runGuest(peer,PURE_CORE);
+    assert.equal(vm.snapshot(old).activeWorkers,1);
+    assert.equal(vm.snapshot(peer).activeWorkers,1);
+    vm.beginShutdown(old);
+    assert.throws(()=>vm.completeShutdown(old),/active/);
+    assert.throws(()=>vm.destroy(old),/stop/);
+    assert.throws(()=>vm.createIsolate({tenantId:"same"}),/duplicate/);
+    await rejection;
+    assert.equal(vm.snapshot(old).activeWorkers,0);
+    vm.completeShutdown(old);vm.destroy(old);
+    assert.equal((await healthy).value,42n);
+    assert.equal(vm.snapshot(peer).phase,"running");
+    assert.equal(vm.snapshot(peer).activeWorkers,0);
+    prior=old;
+  }
+  const replacement=vm.createIsolate({tenantId:"same"});
+  vm.start(replacement);
+  assert.throws(()=>vm.beginShutdown(prior),/stale or foreign/);
+  assert.equal((await vm.runGuest(replacement,PURE_CORE)).value,42n);
+  assert.equal((await foreignVm.runGuest(foreign,PURE_CORE)).value,42n);
+  for(const h of [replacement,peer]){
+    vm.beginShutdown(h);vm.completeShutdown(h);vm.destroy(h);
+  }
+  foreignVm.beginShutdown(foreign);foreignVm.completeShutdown(foreign);foreignVm.destroy(foreign);
+  console.log("TENANT_TRAP_INCARNATION_PASS cycles=8");
+});
