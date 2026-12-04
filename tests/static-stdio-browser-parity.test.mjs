@@ -7,8 +7,8 @@ import {isAbsolute} from 'node:path';
 import {createCompiler,verifyCompilerBytes} from '../src/canonical-browser-compiler.mjs';
 import {BufferedStdioHost} from '../src/buffered-stdio-host.mjs';
 
-const head='12a22f3c42c526cede7c43ca4b6de3c752cca441';
-const tree='e349ffb6d9c3368748722f0ad863196be4631af6';
+const head='6ba2c14969f562592772b44e048a720bf34d25d9';
+const tree='e5bd20f5a8154adb536def7bfc89bc24e8a41e50';
 const required=process.env.ATTO_STATIC_STDIO_BROWSER_REQUIRED==='1';
 const wrap=body=>'pub fnc main(): int { '+body+' return 7; }';
 test('pinned real browser compiler emits exact static stdio guest records',{skip:!required},async()=>{
