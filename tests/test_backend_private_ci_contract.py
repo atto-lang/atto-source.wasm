@@ -84,8 +84,8 @@ class BackendPrivateCIContractTests(unittest.TestCase):
         baseline = self.workflow.read_text(encoding="utf-8")
         for obsolete in [
             baseline.replace(
-                '          python3 scripts/check_backend_private_ci_contract.py --backend',
-                '          # python3 scripts/check_backend_private_ci_contract.py --backend'),
+                '          python3 scripts/check_backend_private_ci_contract.py --public-provenance --backend',
+                '          # python3 scripts/check_backend_private_ci_contract.py --public-provenance --backend'),
             baseline.replace(
                 '        run: python3 -m unittest discover -s tests -p test_guest_capability_admission.py -v',
                 '        run: echo mocked-pass'),
@@ -93,6 +93,7 @@ class BackendPrivateCIContractTests(unittest.TestCase):
             baseline.replace('  pull_request:', '  pull_request:\n  schedule:'),
         ]:
             with self.subTest(workflow=obsolete[-90:]):
+                self.assertNotEqual(baseline, obsolete, "mutation must alter workflow bytes")
                 self.workflow.write_text(obsolete, encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "workflow integrity"):
                     policy.verify("java")
@@ -382,6 +383,86 @@ class BackendPrivateCIContractTests(unittest.TestCase):
             self.assertTrue(self._verify_github_event(
                 "wasm", "workflow_dispatch", "refs/heads/main",
                 {"repository": repo, "ref": event_ref}))
+
+
+class PublicCIIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.event_file = Path(self.tmp.name) / "event.json"
+
+    def run_event(self, backend, event, *, kind="pull_request",
+                  ref="refs/pull/42/merge", env_override=None):
+        self.event_file.write_text(json.dumps(event), encoding="utf-8")
+        env = {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_REPOSITORY": "atto-lang/atto-source." + backend,
+            "GITHUB_REPOSITORY_ID": str(policy.PUBLIC_IDS[backend]),
+            "GITHUB_EVENT_NAME": kind,
+            "GITHUB_REF": ref,
+            "GITHUB_EVENT_PATH": str(self.event_file),
+        }
+        env.update(env_override or {})
+        with patch.dict(os.environ, env):
+            return policy.verify_public(backend)
+
+    def event(self, backend):
+        repo = {"id": policy.PUBLIC_IDS[backend],
+                "full_name": "atto-lang/atto-source." + backend, "private": False}
+        return {"repository": dict(repo), "number": 42, "pull_request": {
+            "number": 42, "base": {"repo": dict(repo), "ref": "main"},
+            "head": {"repo": dict(repo)}}}
+
+    def test_all_nine_public_identities_and_event_modes(self):
+        self.assertEqual(set(policy.PUBLIC_IDS), {
+            "java", "llvm", "wasm", "forge", "net", "cranelift", "rs", "js", "hdl"})
+        for backend in policy.PUBLIC_IDS:
+            with self.subTest(backend=backend):
+                event = self.event(backend)
+                self.assertTrue(self.run_event(backend, event))
+                for kind, value in (("push", "refs/heads/main"),
+                                    ("workflow_dispatch", "main")):
+                    self.assertTrue(self.run_event(
+                        backend, {"repository": event["repository"], "ref": value},
+                        kind=kind, ref="refs/heads/main"))
+
+    def test_public_event_cannot_use_legacy_private_verifier(self):
+        with patch.dict(os.environ, {
+            "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "atto-lang/atto-source.wasm",
+            "GITHUB_REPOSITORY_ID": str(policy.PUBLIC_IDS["wasm"])}):
+            with self.assertRaisesRegex(ValueError, "untrusted repository slug"):
+                policy.verify("wasm")
+
+    def test_spoofed_public_events_are_denied(self):
+        for field in ("repository", "head", "base"):
+            for key, value in (("id", True), ("id", 1), ("private", 0),
+                               ("private", True), ("full_name", "fork/atto-source.wasm")):
+                event = self.event("wasm")
+                repo = event[field] if field == "repository" else event["pull_request"][field]["repo"]
+                repo[key] = value
+                with self.subTest(field=field, key=key, value=value), self.assertRaises(ValueError):
+                    self.run_event("wasm", event)
+        for override in ({"GITHUB_ACTIONS": "false"}, {"GITHUB_REPOSITORY_ID": "1"},
+                         {"GITHUB_REPOSITORY": "fork/atto-source.wasm"},
+                         {"GITHUB_EVENT_PATH": ""}):
+            with self.assertRaises(ValueError):
+                self.run_event("wasm", self.event("wasm"), env_override=override)
+
+    def test_invalid_event_ref_and_pr_base_are_denied(self):
+        for kind, ref in (("pull_request_target", "refs/pull/42/merge"),
+                          ("pull_request", "refs/pull/43/merge"),
+                          ("push", "refs/heads/topic"), ("workflow_dispatch", "refs/heads/topic")):
+            with self.assertRaises(ValueError):
+                self.run_event("wasm", self.event("wasm"), kind=kind, ref=ref)
+        for n in (True, 0, 43, 42.0):
+            event = self.event("wasm")
+            event["pull_request"]["number"] = n
+            with self.assertRaises(ValueError):
+                self.run_event("wasm", event)
+        event = self.event("wasm")
+        event["pull_request"]["base"]["ref"] = "topic"
+        with self.assertRaises(ValueError):
+            self.run_event("wasm", event)
 
 
 if __name__ == "__main__":
