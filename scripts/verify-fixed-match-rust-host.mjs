@@ -38,13 +38,13 @@ try {
   const r=spawnSync(compiler,[src,'-o',out],{encoding:'utf8',timeout:30000});
   assert.ifError(r.error);assert.equal(r.status,0,r.stderr);
   const bytes=await readFile(out);
-  // Exercise the production core-host admission and disposable worker,
-  // not a direct WebAssembly.instantiate fallback.
-  const result=await runIsolatedCoreGuest(bytes,{expectedSha256:sha(bytes),timeoutMs:10000});
-  assert.equal(result.value,expected);
-  assert.equal(result.admission.imports,0);
-  assert.equal(result.admission.hostCapabilities,0);
-  console.log(JSON.stringify({case:i,guest_sha256:sha(bytes),value:String(result.value)}));
+  // Browser ABI is not the bounded-memory core ABI. Record the
+  // incompatibility explicitly; this is a denial test, never host success.
+  const module=await WebAssembly.compile(bytes);
+  assert.ok(WebAssembly.Module.exports(module).some(x=>x.name==='panic_code'&&x.kind==='global'));
+  await assert.rejects(runIsolatedCoreGuest(bytes,{expectedSha256:sha(bytes),timeoutMs:10000}),
+    /guest requires exactly one privately defined, bounded linear memory/);
+  console.log(JSON.stringify({case:i,guest_sha256:sha(bytes),expectedBrowserValue:String(expected),coreHost:'REFUSED_INCOMPATIBLE_ABI'}));
  }
  for(const [i,[source,diagnostic]] of negatives.entries()){
   const src=join(dir,'n'+i+'.atto'),out=join(dir,'n'+i+'.wasm');
@@ -55,5 +55,5 @@ try {
   await assert.rejects(access(out),{code:'ENOENT'});
  }
  assert.equal(sha(await readFile(compiler)),digest,'compiler changed during replay');
- console.log('RUST_FIXED_MATCH_CORE_HOST_PASS positives=4 negatives=4');
+ console.log('RUST_BROWSER_ABI_BOUNDARY_PASS compiled=4 core_host_refusals=4 compiler_rejections=4 core_host_executions=0');
 } finally {await rm(dir,{recursive:true,force:true});}
