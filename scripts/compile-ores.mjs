@@ -1,4 +1,4 @@
-import {collectDelegatedIndexFacts,validateIndexUnit} from "./delegated-index-v1.mjs";
+import {collectDelegatedIndexFacts,collectDelegatedIndexCfg,validateIndexUnit} from "./delegated-index-v1.mjs";
 import {lexicalTokensForPreflight} from "./atto-template-preflight-tokens.mjs";
 /**
  * Experimental, explicit end-to-end bridge:
@@ -576,9 +576,12 @@ function run(command,args,{input,cwd}={}){
  }
  return output.stdout||"";
 }
-export async function compileOresToWasm({compiler,source,output,exportName="main",clang=process.env.CLANG||"clang",compilerSha256,environment,publication="legacy",wasmLinker,checkedOverflowOperation,operatorProfile="legacy",indexUnit}){
- if(indexUnit!==undefined){
-  validateIndexUnit(indexUnit);
+export async function compileOresToWasm({compiler,source,output,exportName="main",clang=process.env.CLANG||"clang",compilerSha256,environment,publication="legacy",wasmLinker,checkedOverflowOperation,operatorProfile="legacy",indexUnit,cfgUnit}){
+ if(indexUnit!==undefined&&cfgUnit!==undefined&&indexUnit!==cfgUnit)
+  throw Error("declaration and CFG logical unit must match");
+ if(indexUnit!==undefined||cfgUnit!==undefined){
+  if(indexUnit!==undefined)validateIndexUnit(indexUnit);
+  if(cfgUnit!==undefined)validateIndexUnit(cfgUnit);
   if(typeof compilerSha256!=="string"||!/^[a-f0-9]{64}$/.test(compilerSha256))
    throw Error("delegated indexing requires an exact compiler SHA-256 pin");
  }
@@ -704,6 +707,11 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
  if(delegatedIndex&&(sha((await readBoundedRegularFile(stagedCompiler,MAX_COMPILER_BYTES)).bytes)!==actualCompilerHash||
    sha((await readBoundedRegularFile(stagedSource,MAX_SOURCE_BYTES)).bytes)!==sha(sourceBytes)))
   throw Error("delegated index compiler or source snapshot changed");
+ const delegatedCfg=cfgUnit===undefined?null:collectDelegatedIndexCfg({compiler:stagedCompiler,source:stagedSource,cwd:scratch,unit:cfgUnit,sourceSha256:sha(sourceBytes)});
+ if(delegatedCfg&&(sha((await readBoundedRegularFile(stagedCompiler,MAX_COMPILER_BYTES)).bytes)!==actualCompilerHash||
+   sha((await readBoundedRegularFile(stagedSource,MAX_SOURCE_BYTES)).bytes)!==sha(sourceBytes)))
+  throw Error("delegated CFG compiler or source snapshot changed");
+ const cfgEnvelope=delegatedCfg?{delegatedCfg:{...delegatedCfg,compilerSha256:actualCompilerHash}}:{};
  const ir=run(stagedCompiler,["--tree-shake","--tree-shake-root=main","--target=wasm32",stagedSource],{cwd:scratch});
  if(sha((await readBoundedRegularFile(stagedCompiler,MAX_COMPILER_BYTES,"staged compiler exceeds executable budget")).bytes)!==actualCompilerHash)
   throw Error("staged compiler executable changed during execution");
@@ -775,7 +783,7 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
   const publishedRelease=await publishAtomicRelease({
    output:published,wasm,manifest,provenance:record
   });
-  return {...record,...(delegatedIndex?{delegatedIndex:{...delegatedIndex,compilerSha256:actualCompilerHash,wasmSha256:sha(wasm)}}:{}),releaseSha256:publishedRelease.releaseSha256,
+  return {...record,...(delegatedIndex?{delegatedIndex:{...delegatedIndex,compilerSha256:actualCompilerHash,wasmSha256:sha(wasm)}}:{}),...(delegatedCfg?{delegatedCfg:{...cfgEnvelope.delegatedCfg,wasmSha256:sha(wasm)}}:{}),releaseSha256:publishedRelease.releaseSha256,
    publication:"atomic",pointer:publishedRelease.pointer};
  }
  // Publish metadata first; never expose a new executable after metadata
@@ -784,7 +792,7 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
  if(environment)await rename(join(scratch,"artifact.json"),published+".artifact.json");
  await rename(join(scratch,"provenance.json"),published+".provenance.json");
  await rename(provisional,published);
- return delegatedIndex?{...record,delegatedIndex:{...delegatedIndex,compilerSha256:actualCompilerHash,wasmSha256:sha(wasm)}}:record;
+ return {...record,...(delegatedIndex?{delegatedIndex:{...delegatedIndex,compilerSha256:actualCompilerHash,wasmSha256:sha(wasm)}}:{}),...(delegatedCfg?{delegatedCfg:{...cfgEnvelope.delegatedCfg,wasmSha256:sha(wasm)}}:{})};
  });
  }finally{await rm(scratch,{recursive:true,force:true})}
 }
@@ -803,7 +811,7 @@ if(calledFromCli){
   } else {
   const usedOptions=new Set();
   const options=Object.fromEntries(process.argv.slice(2).map(x=>{
-   const m=/^--(compiler|source|output|export|clang|compiler-sha256|environment|publication|index-unit)=(.*)$/.exec(x);
+   const m=/^--(compiler|source|output|export|clang|compiler-sha256|environment|publication|index-unit|cfg-unit)=(.*)$/.exec(x);
    if(!m)throw Error("unexpected CLI option: "+x);
    if(usedOptions.has(m[1]))throw Error("duplicate CLI option: "+m[1]);
    usedOptions.add(m[1]);
@@ -813,7 +821,7 @@ if(calledFromCli){
    compiler:options.compiler,source:options.source,
    output:options.output||resolve(projectRoot,"build/guest.wasm"),
    exportName:options.export||"main",clang:options.clang||process.env.CLANG||"clang",
-   compilerSha256:options["compiler-sha256"],environment:options.environment,publication:options.publication||"legacy",indexUnit:options["index-unit"]
+   compilerSha256:options["compiler-sha256"],environment:options.environment,publication:options.publication||"legacy",indexUnit:options["index-unit"],cfgUnit:options["cfg-unit"]
   });
   console.log(JSON.stringify(record,null,2));
   }
