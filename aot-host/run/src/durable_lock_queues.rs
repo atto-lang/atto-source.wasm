@@ -61,7 +61,7 @@ impl DurableLockQueues {
         if self.operations.contains(&operation_id) { return Err("duplicate pending operation"); }
         let existing = self.lanes.get(&lock_id);
         if self.entries >= self.limits.max_entries ||
-           bytes > self.limits.max_bytes - self.bytes ||
+           self.limits.max_bytes.checked_sub(self.bytes).is_none_or(|room| bytes > room) ||
            (existing.is_none() && self.lanes.len() >= self.limits.max_locks) ||
            existing.is_some_and(|lane| lane.len() >= self.limits.max_per_lock) {
             return Err("queue quota exceeded");
@@ -129,7 +129,8 @@ impl DurableLockQueues {
     }
     pub(crate) fn quiesce(&mut self) { self.accepting=false; }
     pub(crate) fn drained(&self)->bool {
-        !self.accepting && self.entries==0 && self.running.is_empty()
+        !self.accepting && self.entries == 0 && self.bytes == 0 &&
+            self.lanes.is_empty() && self.operations.is_empty() && self.running.is_empty()
     }
     pub(crate) fn snapshot(&self)->Snapshot {
         Snapshot {locks:self.lanes.len(),entries:self.entries,bytes:self.bytes,
@@ -162,6 +163,42 @@ mod tests {
         assert_eq!(a.claim(t2),Ok(true));
         assert_eq!(a.finish(t2),Ok(None));
         assert!(a.claim(t1).is_err());
+    }
+    #[test]
+    fn corrupt_accounting_and_replayed_tickets_are_denied() {
+        let mut q = DurableLockQueues::new(42, Limits::default()).unwrap();
+        let (original, _) = q.enqueue(actor(1), 1, 1, 1).unwrap();
+        q.cancel_head(original).unwrap();
+        let (replacement, _) = q.enqueue(actor(1), 1, 1, 1).unwrap();
+        assert_ne!(original, replacement);
+        assert!(q.claim(original).is_err());
+        assert!(q.cancel_head(original).is_err());
+        assert!(q.finish(original).is_err());
+        assert_eq!(q.claim(replacement), Ok(true));
+        q.quiesce();
+        assert!(!q.drained());
+        q.finish(replacement).unwrap();
+        assert!(q.drained());
+        q.bytes = 1;
+        assert!(!q.drained());
+        q.bytes = 0;
+        q.operations.insert(1);
+        assert!(!q.drained());
+        q.operations.clear();
+        q.lanes.insert(1, VecDeque::new());
+        assert!(!q.drained());
+        q.lanes.clear();
+        assert!(q.drained());
+        let mut q = DurableLockQueues::new(43, Limits::default()).unwrap();
+        q.bytes = usize::MAX;
+        let before = q.snapshot();
+        assert!(q.enqueue(actor(1), 1, 1, 1).is_err());
+        assert_eq!(q.snapshot(), before);
+        q.bytes = 0;
+        q.next_seq = u64::MAX;
+        let before = q.snapshot();
+        assert!(q.enqueue(actor(1), 1, 1, 1).is_err());
+        assert_eq!(q.snapshot(), before);
     }
     #[test]
     fn quotas_cancellation_shutdown_and_separate_actors() {
