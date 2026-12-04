@@ -151,13 +151,12 @@ The canonical compiler emits `atto.browser.guest.v2`: bounded print imports, act
 
 Language implementation and conformance belong to `atto-lang`; independently governed hosted products belong to [`atto-co`](https://github.com/atto-co). Similar repository names do not establish shared Git identity, source provenance or test status. Any future ownership or naming changes must preserve access controls, immutable provenance, compatibility and protected release gates; private source must not be copied as a shortcut.
 
-
 ### Artifact-driven may-suspend parity gate
 
-For an independently reviewed Rust-authored compiler Wasm artifact and a local copy of the 12 source fixtures pinned by atto-source.rs #963, run:
+For a digest-pinned compiler Wasm artifact and a local copy of the 12 source fixtures pinned by atto-source.rs #963, run:
 
 ```sh
-node scripts/verify-may-suspend-browser.mjs /private/compiler.wasm <approved-sha256> /private/fixtures/susp-may/v1
-````
+node scripts/verify-may-suspend-browser.mjs /path/to/compiler.wasm <sha256> /path/to/fixtures/susp-may/v1
+```
 
-This explicit gate verifies the supplied digest, exact fixture Git blob identities, compiler ABI, generated guest task ABI, result 42 and zero host requests in one resume for eight positive fixtures, four negative effect diagnostics, deterministic output, and four additional ready/unmarked controls. No fixture or compiler download occurs. Run only with a trusted reviewed artifact in a bounded validation environment; this is not a tenant sandbox or an independent source compiler. Physical allocation and internal event counts are not observed; pending continuations and full AOT/zero-GC are not certified. A missing artifact is NOT_EXECUTED, never a pass.
+The gate checks artifact digest, exact fixture Git blob identities, compiler ABI, generated guest task ABI, result 42, zero external host requests, eight positive pinned fixtures, four negative effect diagnostics, deterministic output, and four additional ready/unmarked controls. A missing artifact is NOT_EXECUTED, never a pass. Experimental public-source builds may run this gate in an isolated validation environment; the digest and successful execution do not establish independent artifact approval or release admission. Those requirements remain separate and unchanged. No download, private source transfer, tenant sandbox, independent source compiler, pending continuation, cancellation, allocation, internal event count, or full AOT/zero-GC proof is supplied by this gate.
