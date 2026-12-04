@@ -1,0 +1,38 @@
+name: Closed matcher browser ABI guest (delegated Rust)
+on:
+  pull_request:
+    paths:
+      - tests/closed-matcher-browser-compiler.test.mjs
+      - .github/workflows/closed-matcher-browser-guest.yml
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch immutable public compiler and corpus without secrets
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          git init "$RUNNER_TEMP/compiler"
+          git -C "$RUNNER_TEMP/compiler" -c credential.helper= -c http.extraHeader= fetch --depth=1 https://github.com/atto-lang/atto-source.rs.git a73a2cd3dbe45664c8bad08d671b47f5663895df
+          git -C "$RUNNER_TEMP/compiler" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/compiler" rev-parse HEAD^{tree})" = ff090708185378a0a7cb4a1f211b46fe23e23719
+          git init "$RUNNER_TEMP/corpus"
+          git -C "$RUNNER_TEMP/corpus" -c credential.helper= -c http.extraHeader= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 8b42f191ea69467c9958dcdf19c296aa0b5fedd7
+          git -C "$RUNNER_TEMP/corpus" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD^{tree})" = 7453e521060c6a90c94331e036b8046ca52d0047
+      - name: Build actual wasm32 compiler and execute isolated shared guest corpus
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/compiler" && rustup target add wasm32-unknown-unknown && rustc --version && cargo build --locked --release --lib --target wasm32-unknown-unknown)
+          export ATTO_MATCHER_RUST_ROOT="$RUNNER_TEMP/compiler"
+          export ATTO_MATCHER_CORPUS_ROOT="$RUNNER_TEMP/corpus"
+          export ATTO_MATCHER_COMPILER_WASM="$ATTO_MATCHER_RUST_ROOT/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
+          export ATTO_MATCHER_COMPILER_SHA256="$(sha256sum "$ATTO_MATCHER_COMPILER_WASM" | cut -d' ' -f1)"
+          export ATTO_MATCHER_BROWSER_REQUIRED=1
+          node --test tests/closed-matcher-browser-compiler.test.mjs tests/exception-bang-isolated-guest.test.mjs
