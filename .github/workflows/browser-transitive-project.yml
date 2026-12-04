@@ -25,10 +25,10 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           export GIT_TERMINAL_PROMPT=0
           git init "$RUNNER_TEMP/rs"
-          git -C "$RUNNER_TEMP/rs" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git 2fc053b652e2cac8ca72646d4a528ac3b4240005
+          git -C "$RUNNER_TEMP/rs" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git e635d0b1ce4a6620df592f256d62d4bc5e1a5709
           git -C "$RUNNER_TEMP/rs" checkout --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/rs" rev-parse HEAD)" = 2fc053b652e2cac8ca72646d4a528ac3b4240005
-          test "$(git -C "$RUNNER_TEMP/rs" rev-parse 'HEAD^{tree}')" = 847de580228ecc44acbcb632e24ad0b0bbcac8a9
+          test "$(git -C "$RUNNER_TEMP/rs" rev-parse HEAD)" = e635d0b1ce4a6620df592f256d62d4bc5e1a5709
+          test "$(git -C "$RUNNER_TEMP/rs" rev-parse 'HEAD^{tree}')" = d31ca2ea60dcdd55f031ec252fd03ef860547c4e
           rustup target add wasm32-unknown-unknown
           cargo build --manifest-path "$RUNNER_TEMP/rs/Cargo.toml" --locked --release --lib --target wasm32-unknown-unknown
           export ATTO_BROWSER_COMPILER="$RUNNER_TEMP/rs/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
