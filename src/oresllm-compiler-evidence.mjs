@@ -26,3 +26,20 @@ export function semanticCompilerRejection(error) {
   return /\b(?:syntax|unexpected|unknown|unbound|unsupported|invalid|expected|literal|identifier|parse|operator|division|separator)\b/i.test(diagnostics) ||
     /\b(?:async|critical|suspends)\b[^\r\n]{0,160}\b(?:modifier|forbidden|removed|disallowed|incompatible)\b/i.test(diagnostics);
 }
+
+// Narrow typed-scalar denial: independently execute the exact staged compiler
+// with the bridge's flags. Do not accept a diagnostic substring, nonzero exit
+// alone, host preflight, partial IR, signal, or unrelated executable failure.
+export function exactScalarTypeRejection(error, frontend) {
+  if (!error || !frontend || frontend.error || frontend.signal ||
+      frontend.status !== 1 || typeof frontend.stdout !== 'string' ||
+      frontend.stdout.trim() !== '' || typeof frontend.stderr !== 'string' ||
+      error.status !== 1 || error.signal !== null || error.code !== undefined ||
+      error.cause !== undefined || typeof error.stdout !== 'string' ||
+      error.stdout.trim() !== '' || error.stderr !== frontend.stderr) return false;
+  const diagnostic = /^oreslang-llvmc:[ \t]+arithmetic requires int, got bool at byte [0-9]+\r?\n?$/;
+  if (!diagnostic.test(frontend.stderr)) return false;
+  const prefix = /^command failed \([^\r\n)]*\/compiler-exact\): /;
+  if (typeof error.message !== 'string' || !prefix.test(error.message)) return false;
+  return error.message.replace(prefix, '') === frontend.stderr;
+}

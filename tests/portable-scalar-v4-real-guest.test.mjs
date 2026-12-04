@@ -11,7 +11,7 @@ import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {compileOresToWasm,readBoundedRegularFile} from "../scripts/compile-ores.mjs";
 import {assertNativeFrontendRejection} from "../scripts/verify-real-compiler.mjs";
-import {semanticCompilerRejection} from "../src/oresllm-compiler-evidence.mjs";
+import {semanticCompilerRejection,exactScalarTypeRejection} from "../src/oresllm-compiler-evidence.mjs";
 
 const historicalV4=readFileSync(new URL("../contracts/parity/portable-scalar-v4-20261119.json",import.meta.url));
 const manifestBytes=readFileSync(new URL("../contracts/parity/portable-scalar-v5-20261120.json",import.meta.url));
@@ -68,7 +68,23 @@ async function guest(t,x,kind,returnKeyword="return"){
       encoding:"utf8",timeout:30000,maxBuffer:4*1024*1024,
       env:{PATH:process.env.PATH??"/usr/bin:/bin",LANG:"C.UTF-8",LC_ALL:"C.UTF-8"}});
     assertNativeFrontendRejection(result);
+    // The bridge uses tree-shake flags; compare its actual process result
+    // with a second independently invoked native compiler using those flags.
+    const bridgeFrontend=x.id==="bool-double-caret" ? spawnSync(exactCompiler,
+      ["--tree-shake","--tree-shake-root=main","--target=wasm32",source],{
+      encoding:"utf8",timeout:30000,maxBuffer:4*1024*1024,
+      env:{PATH:process.env.PATH??"/usr/bin:/bin",LANG:"C.UTF-8",LC_ALL:"C.UTF-8"}}) : null;
+    if(bridgeFrontend) assertNativeFrontendRejection(bridgeFrontend);
     await assert.rejects(go(),error=>{
+      if(bridgeFrontend){
+        assert.ok(exactScalarTypeRejection(error,bridgeFrontend),
+          "expected identical typed-scalar source denial; evidence="+JSON.stringify({
+            status:error?.status,signal:error?.signal,code:error?.code,
+            stderr:String(error?.stderr??"").slice(0,400),stdoutLength:String(error?.stdout??"").length,
+            independentStderr:String(bridgeFrontend.stderr??"").slice(0,400)
+          }));
+        return true;
+      }
       assert.ok(semanticCompilerRejection(error) ||
         (["removed-percent-new","invalid-infix-return-caret","spaced-carets"].includes(x.id) &&
          String(error?.message).includes("ATTO_REMOVED_OPERATOR")),
