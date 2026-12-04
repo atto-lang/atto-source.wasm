@@ -75,6 +75,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  if let Some(mode)=drop_mode {
   let mut registry=tenant_isolation::TenantRegistry::new(engine,module,2)?;
   registry.prepare_drop_smoke(mode,fuel)?;
+  eprintln!("TENANT_REGISTRY_DROP_ENTER mode={mode}");
   drop(registry);
   println!("TENANT_REGISTRY_DROP_RETURNED mode={mode}");
   return Ok(());

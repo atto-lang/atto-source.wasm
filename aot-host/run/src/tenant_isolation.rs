@@ -80,10 +80,8 @@ impl Drop for TenantRegistry {
         if self.tenants.values().any(|tenant|
             !tenant.durable.drained() || !tenant.completions.is_empty())
         {
-            // Avoid eprintln!: a failed stderr write must not panic and unwind
-            // through live ownership. Ignore the I/O error and always abort.
-            use std::io::Write;
-            let _ = std::io::stderr().write_all(b"TENANT_REGISTRY_DROP_LIVE_DEBT\n");
+            // No logging, user callback, allocation or blocking I/O in this
+            // fatal path: stderr itself could be locked or backpressured.
             std::process::abort();
         }
     }

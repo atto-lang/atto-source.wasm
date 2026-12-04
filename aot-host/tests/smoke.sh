@@ -393,12 +393,12 @@ for mode in ("receipt", "claimed", "waiting", "drained", "idle"):
                             capture_output=True, text=True, timeout=15)
     if mode in ("receipt", "claimed", "waiting"):
         assert result.returncode == -signal.SIGABRT, (mode, result.returncode, result.stderr)
-        assert "TENANT_REGISTRY_DROP_LIVE_DEBT" in result.stderr, (mode, result.stderr)
+        assert f"TENANT_REGISTRY_DROP_ENTER mode={mode}" in result.stderr, (mode, result.stderr)
         assert "TENANT_REGISTRY_DROP_RETURNED" not in result.stdout, mode
     else:
         assert result.returncode == 0, (mode, result.returncode, result.stderr)
         assert "TENANT_REGISTRY_DROP_RETURNED" in result.stdout, mode
-        assert "TENANT_REGISTRY_DROP_LIVE_DEBT" not in result.stderr, mode
+        assert "TENANT_REGISTRY_DROP_ENTER" in result.stderr, mode
 print("TENANT_REGISTRY_DROP_PASS fail_stop=3 clean=2")
 PY
 
