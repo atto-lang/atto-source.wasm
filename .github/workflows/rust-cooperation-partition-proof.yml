@@ -1,0 +1,38 @@
+name: Rust host cooperation partition reference proof
+on:
+  pull_request:
+    paths:
+      - 'formal/HostCooperationPartition.smt2'
+      - 'aot-host/run/src/amortized_cooperation.rs'
+      - '.github/workflows/rust-cooperation-partition-proof.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact reference model and host component checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object aot-host/run/src/amortized_cooperation.rs)" = d4ea1e0b41c8af893a0d873cb82fe9b4ce8ce703
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/HostCooperationPartition.smt2 | tee "$RUNNER_TEMP/proof.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat | diff -u - "$RUNNER_TEMP/proof.out"
+          rustc --edition=2021 --test -D warnings -C overflow-checks=yes -C opt-level=2 aot-host/run/src/amortized_cooperation.rs -o "$RUNNER_TEMP/coop"
+          "$RUNNER_TEMP/coop" --nocapture | tee "$RUNNER_TEMP/coop.out"
+          grep -F 'WASM_HOST_PARTITION_PARITY_PASS cases=16256 transitions=18726912' "$RUNNER_TEMP/coop.out"
+          grep -F '4 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/coop.out"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'HOST_COOP_PARTITION_PROOF_PASS unsat=6 sat=4'

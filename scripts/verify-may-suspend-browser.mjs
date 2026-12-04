@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Trusted, independently reviewed compiler artifact only. No download,
-// publication, sandbox claim, or substitution of a synthetic guest.
+// Digest-pinned compiler artifact in a bounded test environment. Experimental
+// public builds do not establish independent artifact/release approval.
+// No download, publication, sandbox claim, or synthetic guest substitution.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync, statSync} from 'node:fs';
@@ -136,5 +137,6 @@ verify('pub fnc main(): int { return 42 |> await; }\n', 'fail');
 verify('pub fnc main(): int { if false { return await 41; } return 42; }\n', 'fail');
 console.log(JSON.stringify({status:'PASS',compiler_sha256:expectedDigest,source_registry_commit:sourceCommit,
   pinned_positive:positive,pinned_negative:negative,extra_positive:1,extra_negative:3,
-  scope:'reviewed compiler Wasm artifact -> emitted task ABI -> immediate guest execution',
+  scope:'digest-pinned compiler Wasm artifact -> emitted task ABI -> immediate guest execution',
+  artifact_approval:'NOT_ESTABLISHED_BY_GATE',
   external_requests:0,allocation:'NOT_OBSERVED',internal_event_count:'NOT_OBSERVED'}));
