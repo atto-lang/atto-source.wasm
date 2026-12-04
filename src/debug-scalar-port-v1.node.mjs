@@ -20,15 +20,20 @@ function snapshot_sites(sites) {
 // One approved module instance, one immutable site snapshot, one queue.
 // Only the host receives the returned control object. No guest memory is read.
 // A digest identifies bytes; it does not independently authenticate approval.
-export function instantiate_debug_scalar_v1(bytes, approved_sha256, sites, capacity, authorized) {
+export function instantiate_debug_scalar_v1(bytes, approved_sha256, approved_grant_sha256, sites, capacity, authorized) {
   if (!(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer) ||
       bytes.byteLength<8 || bytes.byteLength>MAX_BYTES ||
       typeof approved_sha256!=='string' || !/^[0-9a-f]{64}$/.test(approved_sha256) ||
+      typeof approved_grant_sha256!=='string' || !/^[0-9a-f]{64}$/.test(approved_grant_sha256) ||
       !Number.isInteger(capacity) || capacity<1 || capacity>256 || typeof authorized!=='boolean')
     throw new TypeError('DBG_ARTIFACT_GRANT');
   const snapshot = new Uint8Array(bytes);
   if (createHash('sha256').update(snapshot).digest('hex')!==approved_sha256) throw new TypeError('DBG_ARTIFACT_DIGEST');
   const metadata = snapshot_sites(sites);
+  const grant = JSON.stringify(['atto-debug-scalar-port-v1',approved_sha256,capacity,authorized,
+    metadata.map(s=>[s.path,s.line,s.column,s.kind,s.expression])]);
+  if (createHash('sha256').update(grant,'utf8').digest('hex')!==approved_grant_sha256)
+    throw new TypeError('DBG_METADATA_GRANT');
   // No imported memory, tables, arbitrary JS callbacks or additional imports.
   const module = new WebAssembly.Module(snapshot);
   const imports = WebAssembly.Module.imports(module);
