@@ -88,6 +88,72 @@ export async function createCompiler(compilerBytes) {
       return {ok:true,jsonl,sourceSha256,factsSha256,producer:'atto-source.rs',
         executionBackend:'atto-source.wasm',scope:'rust-browser-compiler-facts',diagnostics:[]};
     },
+    // Opt-in ATP1 direct-import project ABI. The caller supplies a closed
+    // logical file map; no filesystem/network lookup or source concatenation.
+    // This is not transitive graph or module/class compilation.
+    compileProject(files, entry = 0) {
+      if (poisoned) throw new Error('Compiler instance unusable after an internal fault');
+      if (typeof api.compile_project_v1 !== 'function')
+        throw new Error('E_PROJECT_UNSUPPORTED: compiler lacks ATP1 project ABI');
+      const deny = message => ({ok:false,diagnostics:[{line:1,column:1,message}]});
+      if (!Array.isArray(files) || files.length < 1 || files.length > 16 ||
+          !Number.isInteger(entry) || entry < 0 || entry >= files.length)
+        return deny('E_PROJECT_FORMAT: invalid project records or entry');
+      const records = [], seen = new Set();
+      let size = 8;
+      for (const pair of files) {
+        if (!Array.isArray(pair) || pair.length !== 2 ||
+            typeof pair[0] !== 'string' || typeof pair[1] !== 'string')
+          return deny('E_PROJECT_FORMAT: expected path/source pairs');
+        const [name, source] = pair;
+        if (name.length < 6 || name.length > 256 || !name.endsWith('.atto') ||
+            name.split('/').some(p => !p || p === '.' || p === '..' || /[^A-Za-z0-9_.-]/.test(p)) ||
+            name.split('/').at(-1).length <= 5)
+          return deny('E_IMPORT_PATH: invalid canonical project file path');
+        if (seen.has(name)) return deny('E_DUPLICATE: duplicate project file path');
+        seen.add(name);
+        if (source.length > capacity - size - 6 - name.length)
+          return deny('E_SOURCE_LIMIT: project request exceeds input capacity');
+        if (invalidSourceUtf16Offset(source) !== -1)
+          return deny('E_SOURCE_UTF16: malformed project source');
+        const p = encoder.encode(name), s = encoder.encode(source);
+        size += 6 + p.length + s.length;
+        if (size > capacity) return deny('E_SOURCE_LIMIT: project request exceeds input capacity');
+        records.push([p,s]);
+      }
+      const bytes = new Uint8Array(size), view = new DataView(bytes.buffer);
+      bytes.set([65,84,80,49]);
+      view.setUint16(4, records.length, true);
+      view.setUint16(6, entry, true);
+      let offset = 8;
+      for (const [p,s] of records) {
+        view.setUint16(offset,p.length,true); view.setUint32(offset+2,s.length,true);
+        offset += 6; bytes.set(p,offset); offset += p.length;
+        bytes.set(s,offset); offset += s.length;
+      }
+      const fault = message => { poisoned=message; throw new Error(message); };
+      const pointer = api.input_ptr();
+      if (!Number.isInteger(pointer) || pointer < 0 || pointer+size > api.memory.buffer.byteLength)
+        fault('Compiler project input memory bounds violated');
+      new Uint8Array(api.memory.buffer,pointer,size).set(bytes);
+      let status;
+      try { status=api.compile_project_v1(size); }
+      catch (error) { fault('Compiler internal project fault: '+error.message); }
+      if (status !== 0) {
+        if (status !== 1 || api.result_length() !== 0)
+          fault('Compiler project ABI published invalid failure result');
+        const diagnostic={line:api.error_line_number(),column:api.error_column_number(),
+          message:errorString(api.memory,api.error_ptr()) || 'E_COMPILER: unspecified project diagnostic'};
+        return {ok:false,diagnostics:[diagnostic]};
+      }
+      const length=api.result_length(), outPtr=api.result_ptr();
+      if (!Number.isInteger(length) || length<8 || length>MAX_GUEST_BYTES ||
+          !Number.isInteger(outPtr) || outPtr<0 || outPtr+length>api.memory.buffer.byteLength)
+        fault('Compiler project output memory bounds violated');
+      const wasm=new Uint8Array(api.memory.buffer,outPtr,length).slice();
+      if (!WebAssembly.validate(wasm)) fault('Compiler emitted invalid project WebAssembly');
+      return {ok:true,wasm,diagnostics:[]};
+    },
     compile(source, target = 'wasm', verification = 'ordinary') {
       if (!['ordinary','strict','counted-ready-v1','explicit-rebinding'].includes(verification)) throw new TypeError('unsupported verification profile');
       if (verification === 'explicit-rebinding' && (target !== 'wasm' || typeof api.compile_explicit_rebinding !== 'function'))
