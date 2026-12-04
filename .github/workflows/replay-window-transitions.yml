@@ -1,0 +1,41 @@
+name: Replay window abstract transition safety
+on:
+  pull_request:
+    paths:
+      - 'contracts/replay_stream_v1/replay_stream.atto'
+      - 'contracts/replay_stream_v1/ReplayWindowTransitions.smt2'
+      - '.github/workflows/replay-window-transitions.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'contracts/replay_stream_v1/replay_stream.atto'
+      - 'contracts/replay_stream_v1/ReplayWindowTransitions.smt2'
+      - '.github/workflows/replay-window-transitions.yml'
+permissions:
+  contents: read
+jobs:
+  abstract-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact abstract sequential model
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object contracts/replay_stream_v1/replay_stream.atto)" = ec6927a7a76eab469908a033806e863416126fcd
+          test "$(git hash-object contracts/replay_stream_v1/ReplayWindowTransitions.smt2)" = 946b4ef3c6d2410c47010c6318a09c68df4544b0
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          actual="$(z3 -T:30 contracts/replay_stream_v1/ReplayWindowTransitions.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD
+          echo 'REPLAY_WINDOW_TRANSITIONS_ABSTRACT_PASS unsat=9 sat=4 guest_executed=0'

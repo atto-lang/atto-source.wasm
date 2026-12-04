@@ -150,3 +150,13 @@ The canonical compiler emits `atto.browser.guest.v2`: bounded print imports, act
 **Current home:** [`atto-lang/atto-source.wasm`](https://github.com/atto-lang/atto-source.wasm). AttoLang was formerly known as Oreslang. Legacy `oreslang-*` commands, package names and `.ores` fixtures are historical compatibility surfaces; migrate each only with corresponding executed tests. The archived legacy repository is not the current development target.
 
 Language implementation and conformance belong to `atto-lang`; independently governed hosted products belong to [`atto-co`](https://github.com/atto-co). Similar repository names do not establish shared Git identity, source provenance or test status. Any future ownership or naming changes must preserve access controls, immutable provenance, compatibility and protected release gates; private source must not be copied as a shortcut.
+
+### Artifact-driven may-suspend parity gate
+
+For a digest-pinned compiler Wasm artifact and a local copy of the 12 source fixtures pinned by atto-source.rs #963, run:
+
+```sh
+node scripts/verify-may-suspend-browser.mjs /path/to/compiler.wasm <sha256> /path/to/fixtures/susp-may/v1
+```
+
+The gate checks artifact digest, exact fixture Git blob identities, compiler ABI, generated guest task ABI, result 42, zero external host requests, eight positive pinned fixtures, four negative effect diagnostics, deterministic output, and four additional ready/unmarked controls. A missing artifact is NOT_EXECUTED, never a pass. Experimental public-source builds may run this gate in an isolated validation environment; the digest and successful execution do not establish independent artifact approval or release admission. Those requirements remain separate and unchanged. No download, private source transfer, tenant sandbox, independent source compiler, pending continuation, cancellation, allocation, internal event count, or full AOT/zero-GC proof is supplied by this gate.
