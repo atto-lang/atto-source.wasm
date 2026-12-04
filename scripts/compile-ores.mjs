@@ -780,6 +780,16 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
 const calledFromCli=process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url);
 if(calledFromCli){
  try{
+  if(process.argv.slice(2).includes("--venv-compiler-facts-v1")){
+   if(process.argv.length!==3)throw Error("--venv-compiler-facts-v1 must be used alone");
+   const {readFile}=await import("node:fs/promises");
+   const pkg=JSON.parse(await readFile(new URL("../package.json",import.meta.url),"utf8"));
+   if(typeof pkg.version!=="string"||!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(pkg.version))throw Error("invalid package version");
+   const arch=({x64:"x86_64",arm64:"aarch64",ia32:"x86"})[process.arch]??"unknown";
+   const os=({linux:"linux",win32:"windows",darwin:"macos",freebsd:"freebsd"})[process.platform]??"unknown";
+   const report=`atto-compiler-facts-v1\nbackend=wasm\nversion=${pkg.version}\ncompiler_host_arch=${arch}\ncompiler_host_os=${os}\noutput_family=delegated-llvm-wasm32-bridge\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized\n`;
+   await new Promise((resolve,reject)=>process.stdout.write(report,e=>e?reject(e):resolve()));
+  } else {
   const usedOptions=new Set();
   const options=Object.fromEntries(process.argv.slice(2).map(x=>{
    const m=/^--(compiler|source|output|export|clang|compiler-sha256|environment|publication)=(.*)$/.exec(x);
@@ -795,5 +805,6 @@ if(calledFromCli){
    compilerSha256:options["compiler-sha256"],environment:options.environment,publication:options.publication||"legacy"
   });
   console.log(JSON.stringify(record,null,2));
+  }
  }catch(error){console.error(error.stack||error.message);process.exitCode=1}
 }
