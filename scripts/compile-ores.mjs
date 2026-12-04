@@ -1,3 +1,4 @@
+import {collectDelegatedIndexFacts,validateIndexUnit} from "./delegated-index-v1.mjs";
 import {lexicalTokensForPreflight} from "./atto-template-preflight-tokens.mjs";
 /**
  * Experimental, explicit end-to-end bridge:
@@ -575,7 +576,12 @@ function run(command,args,{input,cwd}={}){
  }
  return output.stdout||"";
 }
-export async function compileOresToWasm({compiler,source,output,exportName="main",clang=process.env.CLANG||"clang",compilerSha256,environment,publication="legacy",wasmLinker,checkedOverflowOperation,operatorProfile="legacy"}){
+export async function compileOresToWasm({compiler,source,output,exportName="main",clang=process.env.CLANG||"clang",compilerSha256,environment,publication="legacy",wasmLinker,checkedOverflowOperation,operatorProfile="legacy",indexUnit}){
+ if(indexUnit!==undefined){
+  validateIndexUnit(indexUnit);
+  if(typeof compilerSha256!=="string"||!/^[a-f0-9]{64}$/.test(compilerSha256))
+   throw Error("delegated indexing requires an exact compiler SHA-256 pin");
+ }
  absolute(compiler,"compiler");
  absolute(source,"source");
  absolute(output,"output");
@@ -693,6 +699,11 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
  await writeFile(stagedCompiler,compilerBytes,{mode:0o500,flag:"wx"});
  // This is a Wasm compiler bridge in every publication mode. Never
  // accept host-targeted LLVM IR just because the linker targets wasm32.
+ const delegatedIndex=indexUnit===undefined?null:collectDelegatedIndexFacts({compiler:stagedCompiler,source:stagedSource,cwd:scratch,unit:indexUnit,sourceSha256:sha(sourceBytes)});
+ // Check the staged inputs immediately after the index subprocess, before code generation.
+ if(delegatedIndex&&(sha((await readBoundedRegularFile(stagedCompiler,MAX_COMPILER_BYTES)).bytes)!==actualCompilerHash||
+   sha((await readBoundedRegularFile(stagedSource,MAX_SOURCE_BYTES)).bytes)!==sha(sourceBytes)))
+  throw Error("delegated index compiler or source snapshot changed");
  const ir=run(stagedCompiler,["--tree-shake","--tree-shake-root=main","--target=wasm32",stagedSource],{cwd:scratch});
  if(sha((await readBoundedRegularFile(stagedCompiler,MAX_COMPILER_BYTES,"staged compiler exceeds executable budget")).bytes)!==actualCompilerHash)
   throw Error("staged compiler executable changed during execution");
@@ -764,7 +775,7 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
   const publishedRelease=await publishAtomicRelease({
    output:published,wasm,manifest,provenance:record
   });
-  return {...record,releaseSha256:publishedRelease.releaseSha256,
+  return {...record,...(delegatedIndex?{delegatedIndex:{...delegatedIndex,compilerSha256:actualCompilerHash,wasmSha256:sha(wasm)}}:{}),releaseSha256:publishedRelease.releaseSha256,
    publication:"atomic",pointer:publishedRelease.pointer};
  }
  // Publish metadata first; never expose a new executable after metadata
@@ -773,7 +784,7 @@ export async function compileOresToWasm({compiler,source,output,exportName="main
  if(environment)await rename(join(scratch,"artifact.json"),published+".artifact.json");
  await rename(join(scratch,"provenance.json"),published+".provenance.json");
  await rename(provisional,published);
- return record;
+ return delegatedIndex?{...record,delegatedIndex:{...delegatedIndex,compilerSha256:actualCompilerHash,wasmSha256:sha(wasm)}}:record;
  });
  }finally{await rm(scratch,{recursive:true,force:true})}
 }
@@ -792,7 +803,7 @@ if(calledFromCli){
   } else {
   const usedOptions=new Set();
   const options=Object.fromEntries(process.argv.slice(2).map(x=>{
-   const m=/^--(compiler|source|output|export|clang|compiler-sha256|environment|publication)=(.*)$/.exec(x);
+   const m=/^--(compiler|source|output|export|clang|compiler-sha256|environment|publication|index-unit)=(.*)$/.exec(x);
    if(!m)throw Error("unexpected CLI option: "+x);
    if(usedOptions.has(m[1]))throw Error("duplicate CLI option: "+m[1]);
    usedOptions.add(m[1]);
@@ -802,7 +813,7 @@ if(calledFromCli){
    compiler:options.compiler,source:options.source,
    output:options.output||resolve(projectRoot,"build/guest.wasm"),
    exportName:options.export||"main",clang:options.clang||process.env.CLANG||"clang",
-   compilerSha256:options["compiler-sha256"],environment:options.environment,publication:options.publication||"legacy"
+   compilerSha256:options["compiler-sha256"],environment:options.environment,publication:options.publication||"legacy",indexUnit:options["index-unit"]
   });
   console.log(JSON.stringify(record,null,2));
   }
