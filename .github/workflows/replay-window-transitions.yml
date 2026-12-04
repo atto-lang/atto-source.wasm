@@ -4,12 +4,14 @@ on:
     paths:
       - 'contracts/replay_stream_v1/replay_stream.atto'
       - 'contracts/replay_stream_v1/ReplayWindowTransitions.smt2'
+      - 'contracts/replay_stream_v1/ReplayIndexDomain.smt2'
       - '.github/workflows/replay-window-transitions.yml'
   push:
     branches: [main]
     paths:
       - 'contracts/replay_stream_v1/replay_stream.atto'
       - 'contracts/replay_stream_v1/ReplayWindowTransitions.smt2'
+      - 'contracts/replay_stream_v1/ReplayIndexDomain.smt2'
       - '.github/workflows/replay-window-transitions.yml'
 permissions:
   contents: read
@@ -29,7 +31,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object contracts/replay_stream_v1/replay_stream.atto)" = ec6927a7a76eab469908a033806e863416126fcd
+          test "$(git hash-object contracts/replay_stream_v1/replay_stream.atto)" = d223d1ac27c0684214173a8d87429f5aae5484ec
           test "$(git hash-object contracts/replay_stream_v1/ReplayWindowTransitions.smt2)" = 946b4ef3c6d2410c47010c6318a09c68df4544b0
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
@@ -37,5 +39,10 @@ jobs:
           actual="$(z3 -T:30 contracts/replay_stream_v1/ReplayWindowTransitions.smt2)"
           test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat)"
           printf '%s\n' "$actual"
+          test "$(git hash-object contracts/replay_stream_v1/ReplayIndexDomain.smt2)" = 5f631876462079c46e44f85ff243d93bfbc3490f
+          index_actual="$(z3 -T:30 contracts/replay_stream_v1/ReplayIndexDomain.smt2)"
+          test "$index_actual" = "$(printf '%s\n' unsat unsat unsat unsat sat sat)"
+          printf '%s\n' "$index_actual"
+          echo 'REPLAY_INDEX_DOMAIN_ABSTRACT_PASS unsat=4 sat=2 guest_executed=0'
           git diff --exit-code HEAD
           echo 'REPLAY_WINDOW_TRANSITIONS_ABSTRACT_PASS unsat=9 sat=4 guest_executed=0'
