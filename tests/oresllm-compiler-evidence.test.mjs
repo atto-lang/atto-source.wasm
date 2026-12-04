@@ -78,3 +78,28 @@ test('escaped legacy line boundaries and real newlines deny infrastructure failu
      assert.equal(semanticCompilerRejection(new Error('command failed (/tmp/compiler-exact): invalid token'+separator+failure)),false);
  }
 });
+
+test('typed scalar rejection requires real compiler process evidence and exact staged diagnostic',()=>{
+ const line='oreslang-llvmc: arithmetic requires int, got bool at byte 34';
+ const observed=line+' [file: source.atto]\n';
+ const make=(diagnostic,fields={})=>Object.assign(
+   new Error('command failed (/tmp/isolated/compiler-exact): '+diagnostic),
+   {status:1,signal:null,stdout:'',stderr:diagnostic,...fields});
+ for(const diagnostic of [line,observed,line+' [file: source.ores]\r\n',
+   observed.replace('bool','string')]) {
+   assert.equal(semanticCompilerRejection(make(diagnostic)),true,diagnostic);
+ }
+ for(const fields of [
+   {status:0},{status:2},{status:124},{status:undefined},{signal:'SIGKILL'},
+   {code:'EACCES'},{stdout:'partial LLVM IR'},{stdout:undefined},
+   {stderr:undefined},{stderr:line},{stderr:observed+'other line'}
+ ]) assert.equal(semanticCompilerRejection(make(observed,fields)),false,JSON.stringify(fields));
+ for(const diagnostic of [
+   observed.replace('source.atto','other.atto'), observed.replace('source.atto','../source.atto'),
+   observed.replace('source.atto','source.cpp'), observed.replace('bool','float'),
+   observed.replace('34','-1'), observed.replace('oreslang-llvmc: ',''),
+   observed+'spawn EACCES',observed+'out of memory',observed+'other failure'
+ ]) assert.equal(semanticCompilerRejection(make(diagnostic)),false,diagnostic);
+ assert.equal(semanticCompilerRejection(new Error('command failed (/tmp/compiler-exact): '+observed)),false);
+ assert.equal(semanticCompilerRejection(Object.assign(new Error('command failed (clang): '+observed),{status:1,signal:null,stdout:'',stderr:observed})),false);
+});
