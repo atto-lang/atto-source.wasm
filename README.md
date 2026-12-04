@@ -1,6 +1,56 @@
 > **AI agent instructions (organization-wide):** Before working on code, issues, or pull requests, read and follow the [organization `AGENTS.md`](https://github.com/atto-lang/.github/blob/main/AGENTS.md), including its **merge-first stealth-development policy**. Honor any repository-local `AGENTS.md`, explicit holds, and GitHub-enforced rules.
 
 # atto-source.wasm
+
+## WebAssembly architecture and repository relationships
+
+AttoLang uses **one shared Rust compiler for WebAssembly and multiple execution hosts**, not a separate compiler for each JavaScript engine.
+
+| Repository | Responsibility |
+| --- | --- |
+| [atto-source.rs](https://github.com/atto-lang/atto-source.rs) | Rust-authored AttoLang compiler: parses and checks `.atto` source and emits WebAssembly among its supported targets. The compiler itself can run natively or as Wasm (including in a browser). |
+| [atto-source.wasm](https://github.com/atto-lang/atto-source.wasm) | JavaScript-hosted Wasm runtime: loads and executes compiled guests, provides worker/actor infrastructure and bridges to host-native APIs. Browser and Node.js integration exists in bounded profiles; Bun and Deno are intended host profiles, not claims of complete support. |
+| [atto-source.wasmtime](https://github.com/atto-lang/atto-source.wasmtime) | Native Rust/Wasmtime execution host: runs compatible WebAssembly without a JavaScript engine, with an offline AOT precompiler and a separate compiler-free runner. Currently experimental, not production-enabled. |
+
+```text
+AttoLang (.atto)
+    |
+    v
+atto-source.rs (shared compiler)
+    |
+    v
+WebAssembly (.wasm) + host ABI / binding requirements
+    |
+    +--> atto-source.wasm
+    |      Browser / Node.js / Bun / Deno host adapters
+    |
+    +--> atto-source.wasmtime
+           Native Wasmtime / strict AOT
+```
+
+The same portable Wasm artifact can run on compatible hosts when their Wasm features, ABI, imports and capabilities match. Host-specific imports may require a different target profile or binding metadata, not a fork of the compiler. Compiler deployment (native or Wasm) is distinct from guest deployment. Existing LLVM-to-Wasm integration is another producer of compatible artifacts, not a second source compiler in the runtime repository.
+
+### Host-native imports and portability (design target)
+
+The following proposed AttoLang package imports describe the intended interoperability interface; they are **not a claim of implemented syntax, package availability or full API coverage**.
+
+```atto
+import bun from pkg 'bun';
+import nodejs from pkg 'nodejs';
+import deno from pkg 'deno';
+import browser from pkg 'browser';
+```
+
+These packages should expose typed bindings to the **actual** host APIs (e.g. `Bun.serve`, `node:fs/promises`, `Deno.readFile`, browser DOM and Web APIs), not reimplement those environments in AttoLang. Package names are AttoLang namespaces, not necessarily literal JavaScript module specifiers. Bindings may use AttoLang snake_case names while forwarding to original host functions. Bun/Deno Node.js compatibility must be checked per API/version rather than assumed.
+
+- **Compiler:** generic foreign-import resolution, type/ownership/effect checking, host-profile and capability validation, and lowering to Wasm imports/binding metadata. Unsupported or unauthorized imports must fail closed.
+- **JavaScript host:** host-specific typed package declarations and adapters in atto-source.wasm (proposed `library/pkg/{browser,nodejs,bun,deno}` and `src/hosts/{browser,nodejs,bun,deno}`), native API dispatch, JS/Wasm value conversion, promises/suspension, exceptions, callbacks and foreign handle lifetimes. No separate browser/Node.js/Bun/Deno compiler repos are needed.
+- **Native host:** atto-source.wasmtime implements compatible native/WASI host capabilities where supported; it does not supply JavaScript globals or JS package imports by default.
+- **Portable code:** prefer portable AttoLang standard-library APIs where available. Explicit host-specific imports should be checked against the chosen host; reject incompatible combinations rather than silently emulate them.
+- **Shared contracts:** coordinate the normative foreign-import, ownership and capability semantics with [atto-spec](https://github.com/atto-lang/atto-spec), target profiles with [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles), and exact guest tests with [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Coordinate reusable host declarations with the direct JavaScript code-generation backend [atto-source.js](https://github.com/atto-lang/atto-source.js).
+
+Foreign imports must preserve actor isolation, ownership/lifetime constraints, permission checks, error semantics and AOT restrictions. Host-unit tests, compiler acceptance and executed guest tests are distinct evidence; roadmap statements do not establish parity or release readiness.
+
 ## VM isolate execution architecture
 
 A tenant-scoped `OresVM` worker host now assigns separate handles, quotas and shutdown tracking around the existing disposable-worker `runIsolatedCoreGuest`. Node Workers are **not** an OS-level security sandbox.
@@ -9,13 +59,13 @@ See [the shared tenant IsolateVM contract](docs/VM_ISOLATE_CONTRACT.md) for life
 
 
 
-WebAssembly backend and worker-based runtime for AttoLang in browsers and server environments. The dotnet runtime will also use wasm to achieve TenantVM isolation.
+JavaScript-hosted WebAssembly execution and worker-based runtime for AttoLang in browsers and server environments. The .NET runtime also targets Wasm-backed TenantVM isolation; that is a separate integration goal.
 
 ## Scope
 
 This repository is the AttoLang ecosystem home for:
 
-- Wasm compilation, message-passing actor execution, browser and server-worker integration, and portable wire contracts.
+- Wasm compiler-artifact integration, message-passing actor execution, browser and server-worker integration, native JavaScript API bindings, and portable wire contracts.
 - Compatibility with the [canonical language specification](https://github.com/atto-lang/atto-spec) where applicable.
 - Evidence-based tests, benchmark results, and cross-backend conformance reporting.
 
@@ -73,7 +123,7 @@ This is the canonical home of the AttoLang WebAssembly integration and host runt
 
 **Normative grammar and semantics:** [atto-spec](https://github.com/atto-lang/atto-spec), including the ownership, lifetime, effects, value-equality, bitwise/stream and module-constant contracts. Historical compiler examples do not supersede the current specification. A specification target is not a claim that this backend implements it.
 
-**Responsibility split:** [atto-source.rs](https://github.com/atto-lang/atto-source.rs) contains the Rust-authored browser compiler, including its wasm32 compiler build. This repository handles LLVM-to-Wasm integration, binary admission, guest execution and worker-host constraints. There is no independently implemented second AttoLang source compiler here. Share guest ABI and differential fixtures through [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing).
+**Responsibility split:** [atto-source.rs](https://github.com/atto-lang/atto-source.rs) contains the shared Rust-authored source compiler, including its wasm32 compiler build. This repository handles LLVM-to-Wasm integration, binary admission, guest execution and worker-host constraints. There is no independently implemented second AttoLang source compiler here. Share guest ABI and differential fixtures through [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing).
 
 ## LLVM-to-Wasm integration: implemented narrow slice
 
@@ -108,6 +158,9 @@ Read [isolation and roadmap](docs/ISOLATION.md), [portable guest builds](docs/PO
 
 ## Related repositories
 
+- [Shared Rust compiler](https://github.com/atto-lang/atto-source.rs)
+- [Native Wasmtime runtime](https://github.com/atto-lang/atto-source.wasmtime)
+
 - [AttoLang organization](https://github.com/atto-lang)
 - [Language specification](https://github.com/atto-lang/atto-spec)
 - [Platform conformance](https://github.com/atto-lang/atto-platform-conformance)
@@ -115,9 +168,9 @@ Read [isolation and roadmap](docs/ISOLATION.md), [portable guest builds](docs/PO
 
 ## Repository ownership and contribution routing
 
-**Belongs in this repository:** Wasm-target compiler lowering and ABI definitions, Wasm guest isolation and host-import contracts, portable runtime/actor semantics, and browser-versus-server runtime integration tests.
+**Belongs in this repository:** JavaScript-hosted Wasm execution, guest ABI integration and host-import contracts, worker/actor runtime, platform-native API adapters, and browser/Node.js/Bun/Deno integration tests (subject to target support).
 
-**Belongs elsewhere:** Rust compiler implementation work owned by atto-source.rs; JS lowering owned by atto-source.js; publishing/vendoring the deployed playground compiler owned by atto-playground.
+**Belongs elsewhere:** Rust compiler frontend and Wasm code generation (atto-source.rs); native Wasmtime execution and strict AOT (atto-source.wasmtime); JS lowering (atto-source.js); publishing/vendoring the deployed playground compiler (atto-playground). The legacy `aot-host/` copy is retained only pending verified migration/cutover to atto-source.wasmtime.
 
 **Safety and verification boundary:** Wasmtime is a native/server host, not a browser API. A Web Worker can host a tenant Wasm instance, but actor heap/stack isolation inside it must be proven with bounds, ownership, traps, quotas and negative tests.
 

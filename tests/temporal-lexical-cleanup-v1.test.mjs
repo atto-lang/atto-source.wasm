@@ -101,3 +101,40 @@ test('bounded nested lexical scopes preserve payload and revoke every view',()=>
   assert.equal(cases,288);assert.equal(denials,168);assert.equal(stale,816);
   console.log('TEMPORAL_UNWIND_MATRIX_PASS cases='+cases+' denials='+denials+' stale='+stale);
 });
+
+test('rejected native promises are observed and cannot retain lexical authority',async()=>{
+  const {spawnSync}=await import('node:child_process');
+  const moduleURL=new URL('../src/temporal-control-ref32-v1.mjs',import.meta.url).href;
+  const code=`
+    import assert from 'node:assert/strict';
+    import vm from 'node:vm';
+    import {TemporalControlRef32Table as Heap} from ${JSON.stringify(moduleURL)};
+    const h=new Heap(1,8,1), t=h.allocate(1);
+    let view, thenCalls=0, later=0;
+    assert.throws(()=>h.with_loan(t,'write',v=>{
+      view=v; return Promise.reject(new Error('native rejection'));
+    }),/E_TEMPORAL_ASYNC_SCOPE/);
+    assert.equal(h.stats().loans,0);
+    assert.throws(()=>view.read(0),/E_TEMPORAL_AUTHORITY/);
+    assert.throws(()=>h.with_loan(t,'read',()=>vm.runInNewContext(
+      'Promise.reject(new Error("cross realm"))')),/E_TEMPORAL_ASYNC_SCOPE/);
+    assert.throws(()=>h.with_loan(t,'write',async v=>{
+      await Promise.resolve();
+      later++;
+      v.write(0,9); // rejection must be observed; write must not occur
+    }),/E_TEMPORAL_ASYNC_SCOPE/);
+    const hidden=Promise.reject(new Error('shadowed then'));
+    Object.defineProperty(hidden,'then',{value:0});
+    assert.throws(()=>h.with_loan(t,'read',()=>hidden),/E_TEMPORAL_ASYNC_SCOPE/);
+    assert.throws(()=>h.with_loan(t,'read',()=>({then(){thenCalls++;}})),/E_TEMPORAL_ASYNC_SCOPE/);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(later,1);assert.equal(thenCalls,0);
+    assert.equal(h.with_loan(t,'read',v=>v.read(0)),0);
+    assert.equal(h.stats().loans,0);h.stop();
+    assert.equal(h.stats().phase,'retired');
+    console.log('NATIVE_PROMISE_LEXICAL_REJECTION_PASS');
+  `;
+  const run=spawnSync(process.execPath,['--unhandled-rejections=strict','--input-type=module','-e',code],{encoding:'utf8',timeout:10000});
+  assert.equal(run.status,0,run.stderr);
+  assert.match(run.stdout,/NATIVE_PROMISE_LEXICAL_REJECTION_PASS/);
+});

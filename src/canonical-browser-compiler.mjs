@@ -33,6 +33,61 @@ export async function createCompiler(compilerBytes) {
   // instance that trapped once is never used again.
   let poisoned = null;
   return {
+    // Additive ABI: the Rust-hosted compiler produces the same checked
+    // source facts as native attoc. Do not relabel its producer as Wasm.
+    async indexFacts(source,unit) {
+      if (typeof api.compile_index_facts_v1 !== 'function')
+        throw new Error('E_INDEX_UNSUPPORTED: compiler lacks checked index ABI');
+      if (poisoned) throw new Error('Compiler instance unusable after an internal fault');
+      if (typeof source !== 'string'||typeof unit !== 'string') throw new TypeError('source and unit must be strings');
+      const deny=message=>({ok:false,diagnostics:[{line:1,column:1,message}]});
+      if (!unit||/[:\\\u0000-\u001f\u007f-\u009f]/u.test(unit)||
+          unit.split('/').some(p=>p===''||p==='.'||p==='..')||invalidSourceUtf16Offset(unit)!==-1)
+        return deny('E_INDEX_UNIT_ID: invalid logical unit');
+      if (invalidSourceUtf16Offset(source)!==-1||source.startsWith('\uFEFF')||source.includes('\0'))
+        return deny('E_INDEX_SOURCE: malformed source identity');
+      if(source.length+unit.length>capacity) return deny('E_SOURCE_LIMIT: combined index input exceeds capacity');
+      const a=encoder.encode(source),b=encoder.encode(unit),size=a.length+b.length;
+      if(size>capacity) return deny('E_SOURCE_LIMIT: combined index input exceeds capacity');
+      const ptr=api.input_ptr();
+      if(!Number.isInteger(ptr)||ptr<0||ptr+size>api.memory.buffer.byteLength)
+        throw new Error('Compiler index input memory bounds violated');
+      new Uint8Array(api.memory.buffer,ptr,a.length).set(a);
+      new Uint8Array(api.memory.buffer,ptr+a.length,b.length).set(b);
+      let status;
+      try { status=api.compile_index_facts_v1(a.length,b.length); }
+      catch(error){poisoned=error.message||'index trap';throw new Error('Compiler internal fault: '+poisoned);}
+      const fault=message=>{poisoned=message;throw new Error(message);};
+      if(status!==0){
+        if(status!==1||api.result_length()!==0) fault('Compiler index ABI published invalid failure result');
+        return {ok:false,diagnostics:[{line:api.error_line_number(),column:api.error_column_number(),
+          message:errorString(api.memory,api.error_ptr())||'E_COMPILER: unspecified index diagnostic'}]};
+      }
+      const length=api.result_length(),outPtr=api.result_ptr();
+      if(!Number.isInteger(length)||length<1||length>MAX_GUEST_BYTES||
+         !Number.isInteger(outPtr)||outPtr<0||outPtr+length>api.memory.buffer.byteLength)
+        fault('Compiler index output memory bounds violated');
+      // Snapshot before the first await. Another compile on this instance
+      // may reuse the shared memory while hashing the returned bytes.
+      const bytes=new Uint8Array(api.memory.buffer,outPtr,length).slice();
+      let jsonl,rows;
+      try {
+        jsonl=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+        if(!jsonl.endsWith('\n')) fault('Compiler index framing violation');
+        rows=jsonl.slice(0,-1).split('\n').map(line=>JSON.parse(line));
+      }catch(error){fault('Compiler index malformed receipt: '+error.message);}
+      const h=rows[0],body=rows.slice(1);
+      if(!h||h.kind!=='unit'||h.schema!=='atto-index-facts-v1'||h.compiler!=='atto-source.rs'||
+         h.unit!==unit||h.outcome!=='accepted'||h.diagnostic!==null||
+         typeof h.compiler_version!=='string'||!h.compiler_version||
+         body.some(r=>!r||typeof r!=='object'||Array.isArray(r)||r.kind==='unit')||
+         !body.some(r=>r.kind==='function')) fault('Compiler index identity or scope mismatch');
+      const hex=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
+      const [sourceSha256,factsSha256]=await Promise.all([hex(a),hex(bytes)]);
+      if(h.source_sha256!==sourceSha256) fault('Compiler index source digest mismatch');
+      return {ok:true,jsonl,sourceSha256,factsSha256,producer:'atto-source.rs',
+        executionBackend:'atto-source.wasm',scope:'rust-browser-compiler-facts',diagnostics:[]};
+    },
     compile(source, target = 'wasm', verification = 'ordinary') {
       if (!['ordinary','strict','counted-ready-v1','explicit-rebinding'].includes(verification)) throw new TypeError('unsupported verification profile');
       if (verification === 'explicit-rebinding' && (target !== 'wasm' || typeof api.compile_explicit_rebinding !== 'function'))
