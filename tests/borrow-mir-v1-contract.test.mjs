@@ -246,8 +246,8 @@ export function assess(manifest, receipts = []) {
   ensure(manifest.schema === 'atto-borrow-conformance-v1' && manifest.version === 1,
     'E_CONTRACT_VERSION');
   ensure(JSON.stringify(manifest.backends) === JSON.stringify(BACKENDS), 'E_BACKEND_SET');
-  ensure(manifest.cases.length === 22, 'E_CASE_COUNT');
-  ensure(new Set(manifest.cases.map(c => c.id)).size === 22, 'E_CASE_ID_REUSE');
+  ensure(manifest.cases.length === 24, 'E_CASE_COUNT');
+  ensure(new Set(manifest.cases.map(c => c.id)).size === 24, 'E_CASE_ID_REUSE');
   ensure(JSON.stringify(manifest.evidencePolicy?.allowedStatuses) ===
     JSON.stringify([...accepted]), 'E_STATUS_CONTRACT');
   ensure(JSON.stringify(manifest.evidencePolicy?.certifiedRequires) ===
@@ -281,7 +281,7 @@ export function assess(manifest, receipts = []) {
     sourceFreeModel: true, reasons};
 }
 
-test('all nine toolchains and all 22 expected cases have closed, deterministic metadata', () => {
+test('all nine toolchains and all 24 expected cases have closed, deterministic metadata', () => {
   const result = assess(manifest);
   assert.equal(result.verified, false);
   assert.equal(result.semanticParityCertified, false);
@@ -410,4 +410,54 @@ test('prototype property names never become recognized ownership operations', ()
       sampleInit(), {op: name}, {op: 'Return'}
     ])), /E_MIR_UNSUPPORTED_EFFECT/, name);
   }
+});
+
+
+test('protocol helpers preserve core two-reader, exclusive-writer and post-loan move ordering', () => {
+  const accept = manifest.cases.find(c => c.id === 'C23');
+  const reject = manifest.cases.find(c => c.id === 'C24');
+  assert.ok(accept && reject, 'both protocol ownership cases must exist');
+  assert.equal(accept.category, 'protocol-loan-lifecycle');
+  assert.equal(accept.expected, 'accept');
+  assert.equal(reject.category, 'protocol-loan-lifecycle');
+  assert.equal(reject.expected, 'reject');
+  assert.equal(reject.diagnostic, 'E_BORROW_CONFLICT');
+  assert.equal(semantics(accept.graph), 'accept');
+  assert.throws(() => semantics(reject.graph), /E_BORROW_CONFLICT/);
+});
+
+test('bounded exhaustive protocol loan ordering agrees with independent interval oracle', () => {
+  const ops = [
+    {op:'Borrow', owner:1, loan:10, kind:'Shared'},
+    {op:'Borrow', owner:1, loan:11, kind:'Shared'},
+    {op:'Borrow', owner:1, loan:12, kind:'Mutable'},
+    {op:'EndBorrow', loan:10}, {op:'EndBorrow', loan:11},
+    {op:'EndBorrow', loan:12}, {op:'Move', from:1, into:2}
+  ];
+  let checked=0, accepted=0;
+  function visit(order, remaining) {
+    if (remaining.length) {
+      for (let i=0;i<remaining.length;i++)
+        visit([...order,remaining[i]],remaining.filter((_,j)=>i!==j));
+      return;
+    }
+    // Independent interval constraints: opens precede closes, the writer
+    // cannot overlap either reader, and ownership transfer follows all closes.
+    const p=ops.map((_,i)=>order.indexOf(i));
+    const expected=p[0]<p[3]&&p[1]<p[4]&&p[2]<p[5]&&
+      (p[3]<p[2]||p[5]<p[0])&&(p[4]<p[2]||p[5]<p[1])&&
+      p[3]<p[6]&&p[4]<p[6]&&p[5]<p[6];
+    const graph={entry:0,blocks:[{id:0,ops:[
+      {op:'Init',owner:1,copy:false,send:false},
+      ...order.map(i=>ops[i]),{op:'Read',owner:2},{op:'Return'}
+    ],successors:[]}]};
+    let observed=false;
+    try { observed=semantics(graph)==='accept'; }
+    catch(e) { assert.match(e.message,/^E_(?:BORROW_CONFLICT|UNKNOWN_LOAN|USE_AFTER_MOVE_OR_DROP|LOAN_ESCAPE)$/); }
+    assert.equal(observed,expected,order.join(','));
+    checked++;if(observed)accepted++;
+  }
+  visit([],ops.map((_,i)=>i));
+  assert.equal(checked,5040);assert.equal(accepted,14);
+  console.log('BORROW_PROTOCOL_ORDER_MODEL_PASS schedules=5040 accepted=14 rejected=5026 scope=HOST_ONLY');
 });
