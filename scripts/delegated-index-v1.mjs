@@ -17,7 +17,7 @@ export function validateIndexUnit(unit) {
 export function validateDelegatedIndexFacts(bytes,unit,sourceSha256) {
   validateIndexUnit(unit);
   if(!Buffer.isBuffer(bytes)||bytes.length===0||bytes.length>LIMIT||
-     bytes[bytes.length-1]!==10||!/^[a-f0-9]{64}$/.test(sourceSha256))
+     bytes[bytes.length-1]!==10||typeof sourceSha256!=='string'||!/^[a-f0-9]{64}$/.test(sourceSha256))
     throw Error('invalid delegated index receipt framing');
   const jsonl=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
   const lines=jsonl.slice(0,-1).split('\n');
@@ -46,4 +46,33 @@ export function collectDelegatedIndexFacts({compiler,source,cwd,unit,sourceSha25
   if(r.error||r.signal||r.status!==0||!Buffer.isBuffer(r.stdout))
     throw Error('delegated LLVM index execution failed');
   return validateDelegatedIndexFacts(r.stdout,unit,sourceSha256);
+}
+
+const CFG_LIMIT=1024*1024;
+export function validateDelegatedIndexCfg(bytes,unit,sourceSha256) {
+  validateIndexUnit(unit);
+  if(!Buffer.isBuffer(bytes)||bytes.length===0||bytes.length>CFG_LIMIT||
+     bytes[bytes.length-1]!==10||typeof sourceSha256!=='string'||!/^[a-f0-9]{64}$/.test(sourceSha256))
+    throw Error('invalid delegated CFG receipt framing');
+  const json=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+  const h=JSON.parse(json);
+  if(!h||typeof h!=='object'||Array.isArray(h)||h.schema!=='atto-index-scalar-cfg-v1'||
+     h.producer!=='atto-source.llvm'||h.scope!=='normal-flow-scalar-ssa'||
+     h.unit!==unit||h.source_sha256!==sourceSha256||
+     !Array.isArray(h.functions)||h.functions.length<1||h.functions.length>64)
+    throw Error('delegated CFG receipt identity or scope mismatch');
+  // This is transport only. Full typed CFG validation and proof remain
+  // the consumer's responsibility; do not treat this envelope as a certificate.
+  return {schema:'atto-wasm-delegated-cfg-v1',producer:'atto-source.llvm',
+    executionBackend:'atto-source.wasm',scope:'delegated-normal-flow-scalar-ssa',
+    unit,sourceSha256,cfgSha256:digest(bytes),json};
+}
+export function collectDelegatedIndexCfg({compiler,source,cwd,unit,sourceSha256}) {
+  validateIndexUnit(unit);
+  const r=spawnSync(compiler,['--index-cfg-v1',source,unit],{
+    cwd,env:restrictedBuildEnvironment(),timeout:30000,maxBuffer:CFG_LIMIT,windowsHide:true
+  });
+  if(r.error||r.signal||r.status!==0||!Buffer.isBuffer(r.stdout))
+    throw Error('delegated LLVM CFG execution failed');
+  return validateDelegatedIndexCfg(r.stdout,unit,sourceSha256);
 }
