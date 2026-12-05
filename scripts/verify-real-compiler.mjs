@@ -10,9 +10,9 @@ import {runIsolatedCoreGuest} from "../src/isolated-runner.mjs";
 import {cleanupRealCompilerWorkspace} from "./cleanup-real-compiler.mjs";
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 // Canonical AttoLang entrypoint: execute .atto bytes through the pinned LLVM\n// frontend and real wasm32 compiler, not merely the source-free test double.\nconst realSource = fileURLToPath(new URL("../contracts/atto-parity-v1/add.atto", import.meta.url));
-const forwardSource = fileURLToPath(new URL("../examples/forward-call.atto", import.meta.url));
+const forwardSource = fileURLToPath(new URL("../examples/forward-call.ores", import.meta.url));
 const opaqueTernarySource = fileURLToPath(new URL(
-  "../examples/unsupported-any-ternary.atto", import.meta.url));
+  "../examples/unsupported-any-ternary.ores", import.meta.url));
 
 
 // Fail-closed integration. CI pins source checkout independently, then pins the
