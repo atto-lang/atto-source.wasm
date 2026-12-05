@@ -21,13 +21,21 @@ permissions:
   contents: read
 jobs:
   boundary:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Install explicit wasm32 toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang-18 lld-18
+          test -x /usr/lib/llvm-18/bin/clang
+          test -x /usr/lib/llvm-18/bin/wasm-ld
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
       - name: Record tree and toolchain
         run: |
           git rev-parse HEAD HEAD^{tree}
