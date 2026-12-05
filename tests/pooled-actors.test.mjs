@@ -426,3 +426,34 @@ test('unsupported scheduler and clock policy rejects before actor admission', as
     assert.equal(pool.actorCount,0);
   } finally {await pool.close();}
 });
+
+
+test('scheduler mode preserves three-actor mailbox order across repeated batches', async () => {
+  const wasm = compile();
+  for (const [requested,order] of [
+    ['round-robin',['a1','a2','b1','c1','a3','b2','c2','a4']],
+    ['fifo',['a1','a2','a3','a4','b1','b2','c1','c2']],
+  ]) {
+    const pool = new PooledWasmActors({workers:1,schedulerMode:requested,mailboxCapacity:8});
+    try {
+      const opts = {trusted:true,expectedSha256:pin(wasm)};
+      const a = await pool.spawn(wasm,opts);
+      const b = await pool.spawn(wasm,opts);
+      const c = await pool.spawn(wasm,opts);
+      for(let batch=0;batch<4;batch++) {
+        const observed=[];
+        const send=(actor,label)=>actor.send(1n).then(value=>{observed.push(label);return value;});
+        const values=await Promise.all([
+          send(a,'a1'),send(a,'a2'),send(a,'a3'),send(a,'a4'),
+          send(b,'b1'),send(b,'b2'),send(c,'c1'),send(c,'c2')
+        ]);
+        const a0=BigInt(batch*4), bc0=BigInt(batch*2);
+        assert.deepEqual(values,[a0+1n,a0+2n,a0+3n,a0+4n,bc0+1n,bc0+2n,bc0+1n,bc0+2n]);
+        assert.deepEqual(observed,order,requested+' batch '+batch);
+      }
+      await Promise.all([a.stop(),b.stop(),c.stop()]);
+      assert.equal(pool.actorCount,0);
+    } finally { await pool.close(); }
+  }
+  console.log('POOLED_SCHEDULER_POLICY_PASS batches=8 dispatches=64');
+});
