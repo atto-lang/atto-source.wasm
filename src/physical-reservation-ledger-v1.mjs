@@ -3,11 +3,24 @@
 const MAX=(1n<<64n)-1n;
 const MAX_NAMESPACE=(1n<<24n)-1n;
 const SEQUENCE_LIMIT=(1n<<40n)-1n;
-// Module-realm namespace allocator; never wraps or recycles ledger identities.
-let nextLedgerNamespace=1n;
-function mintLedgerNamespace(){if(nextLedgerNamespace===0n||nextLedgerNamespace>MAX_NAMESPACE)return 0n;return nextLedgerNamespace++;}
+function mintLedgerNamespace(){return namespaceMintDescriptor.value();}
 const NativeArray=Array,nativeDefine=Object.defineProperty,nativeFreeze=Object.freeze;
-const nativeCreate=Object.create,nativeSafeInteger=Number.isSafeInteger,NativeRangeError=RangeError;
+const nativeCreate=Object.create,nativeGetDescriptor=Object.getOwnPropertyDescriptor;
+const nativeSafeInteger=Number.isSafeInteger,NativeRangeError=RangeError;
+// Share namespace issuance across duplicate module instances in one JS realm.
+const NativeGlobal=globalThis;
+const ticketIssuerKey=Symbol.for('atto.physical-reservation-ledger.ticket-issuer.v1');
+let issuerDescriptor=nativeGetDescriptor(NativeGlobal,ticketIssuerKey);
+if(issuerDescriptor===undefined){
+ let nextNamespace=1n;
+ const issuer=nativeCreate(null);
+ nativeDefine(issuer,'mint',{value:()=>{if(nextNamespace===0n||nextNamespace>MAX_NAMESPACE)return 0n;return nextNamespace++;},enumerable:true});
+ nativeFreeze(issuer);
+ nativeDefine(NativeGlobal,ticketIssuerKey,{value:issuer,writable:false,enumerable:false,configurable:false});
+ issuerDescriptor=nativeGetDescriptor(NativeGlobal,ticketIssuerKey);
+}
+const namespaceMintDescriptor=issuerDescriptor&&nativeGetDescriptor(issuerDescriptor.value,'mint');
+if(!namespaceMintDescriptor||typeof namespaceMintDescriptor.value!=='function')throw new NativeRangeError('ticket namespace issuer unavailable');
 export function createPhysicalReservationLedger(cap,capacity=2){
  if(typeof cap!=='bigint'||cap<0n||cap>MAX||!nativeSafeInteger(capacity)||capacity<1||capacity>65536)throw new NativeRangeError('ledger configuration');
  const ticketNamespace=mintLedgerNamespace();
