@@ -93,11 +93,14 @@
 (push)
 (assert (and (= p0 1) (= slot 0) (= action 3)))
 (assert (and (distinct selected 0) (not joined)))
+; Mutant accepts any occupied slot and clears it before physical exit.
+(assert (< (count 0 p1 p2) (count p0 p1 p2)))
 (check-sat)
 (pop)
 ; 12: mutant reopening on a second close breaks sticky closure.
 (push)
 (assert (and closed (= action 4)))
-(assert (not (not closed)))
+; Mutant toggles closed on each close request.
+(assert (and closed2 (not (ite (= action 4) (not closed) closed))))
 (check-sat)
 (pop)
