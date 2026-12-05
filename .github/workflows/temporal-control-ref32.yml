@@ -1,0 +1,27 @@
+name: Temporal control Ref32 host lease reference
+on:
+  pull_request:
+    paths:
+      - 'src/control-ref32-v1.mjs'
+      - 'src/temporal-control-ref32-v1.mjs'
+      - 'tests/control-ref32-v1.test.mjs'
+      - 'tests/temporal-control-ref32-v1.test.mjs'
+      - '.github/workflows/temporal-control-ref32.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --test tests/control-ref32-v1.test.mjs tests/temporal-control-ref32-v1.test.mjs
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

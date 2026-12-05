@@ -81,7 +81,7 @@ export async function verifyRealSourceToAot({
     await writeFile(pinnedRunner,runnerBytes,{flag:"wx",mode:0o500});
     const results=[];
     for(const [name,expected] of fixtures) {
-      const source=join(root,"examples",name+".ores");
+      const source=join(root,"examples",name+(name==="flags2env-client-abi-status"?".ores":".atto"));
       if(name==="flags2env-client-abi-status" && sha256(await readFile(source))!==FLAGS2ENV_STATUS_SHA256)
         throw Error("flags2env ABI scalar fixture digest mismatch");
       const output=join(tmp,name+".wasm");

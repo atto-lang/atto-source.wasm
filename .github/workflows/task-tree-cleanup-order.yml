@@ -1,0 +1,42 @@
+name: Wasm task tree physical cleanup order
+on:
+  pull_request:
+    paths: ['verification/task-tree-cleanup-order.mjs', 'src/actor-task-lifecycle.mjs', 'src/cleanup-capture-map.mjs', '.github/workflows/task-tree-cleanup-order.yml']
+  push:
+    paths: ['verification/task-tree-cleanup-order.mjs', 'src/actor-task-lifecycle.mjs', 'src/cleanup-capture-map.mjs', '.github/workflows/task-tree-cleanup-order.yml']
+permissions:
+  contents: read
+jobs:
+  task-tree:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head task tree and cleanup regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/task-tree-cleanup-order.mjs)" = b9208f6aee00d4d303803d975aa568621b0d13fe
+          test "$(git hash-object src/actor-task-lifecycle.mjs)" = 59f6590decc9dfa86070d3720af43eedd714b543
+          test "$(git hash-object src/cleanup-capture-map.mjs)" = 62c9da9adaa8f56ab7987b39125443bbb2ce25f9
+          node --version
+          for mode in default jitless; do
+            flags=()
+            if [ "$mode" = jitless ]; then flags=(--jitless --no-expose-wasm); fi
+            timeout 120 node "${flags[@]}" verification/task-tree-cleanup-order.mjs > "$RUNNER_TEMP/$mode.out" 2> "$RUNNER_TEMP/$mode.err"
+            test ! -s "$RUNNER_TEMP/$mode.err"
+            cat "$RUNNER_TEMP/$mode.out"
+            printf '%s\n' 'TASK_TREE_DRAIN_PASS cases=216 cleanup_receipts=1296 premature_parent_denials=144 retires=648 foreign_denials=2592 replay_denials=1296' | diff - "$RUNNER_TEMP/$mode.out"
+          done
+          timeout 120 node --test tests/actor-task-cleanup-retirement.test.mjs | tee "$RUNNER_TEMP/regression.out"
+          grep -Fx '# pass 4' "$RUNNER_TEMP/regression.out"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/regression.out"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/regression.out"
+          git diff --exit-code HEAD --

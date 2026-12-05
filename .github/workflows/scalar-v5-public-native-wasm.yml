@@ -1,0 +1,82 @@
+name: Canonical scalar-v5 real public LLVM Wasm guests
+on:
+  pull_request:
+    paths:
+      - 'contracts/parity/portable-scalar-v4-20261119.json'
+      - 'contracts/parity/portable-scalar-v5-20261120.json'
+      - 'tests/portable-scalar-v4-real-guest.test.mjs'
+      - 'scripts/**'
+      - 'src/**'
+      - '.github/workflows/scalar-v5-public-native-wasm.yml'
+  push:
+    branches:
+      - 'fix/scalar-v5-structured-file-diagnostic-20261204'
+    paths:
+      - '.github/workflows/scalar-v5-public-native-wasm.yml'
+permissions:
+  contents: read
+jobs:
+  scalar-v5-real:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          submodules: false
+      - name: Verify exact source and canonical inventory
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git diff --exit-code HEAD
+          test "$(git hash-object --no-filters contracts/parity/portable-scalar-v4-20261119.json)" = '8185a1b4bf0e0a776b4168cad4805fc40660327d'
+          test "$(git hash-object --no-filters contracts/parity/portable-scalar-v5-20261120.json)" = 'e9b370f81efef07e7f2818d007486fea82c95b3d'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Build pinned public LLVM compiler without credentials
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          git init "$RUNNER_TEMP/scalar-v5-llvm"
+          git -C "$RUNNER_TEMP/scalar-v5-llvm" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git 05a09fc1f66b26ce890e14dd85369ed4e289c989
+          git -C "$RUNNER_TEMP/scalar-v5-llvm" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/scalar-v5-llvm" rev-parse HEAD)" = '05a09fc1f66b26ce890e14dd85369ed4e289c989'
+          test "$(git -C "$RUNNER_TEMP/scalar-v5-llvm" rev-parse 'HEAD^{tree}')" = 'ac9083bd212aa2e000d0715c4dab6b80a5f4b22b'
+          git -C "$RUNNER_TEMP/scalar-v5-llvm" log -1 --format='LLVM_SOURCE_HEAD_TREE %H %T'
+          git -C "$RUNNER_TEMP/scalar-v5-llvm" diff --exit-code HEAD
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
+          cmake -G Ninja -S "$RUNNER_TEMP/scalar-v5-llvm" -B "$RUNNER_TEMP/scalar-v5-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/scalar-v5-build" --target oreslang-llvmc --parallel 2
+      - name: Execute all 24 real compiler cases and two inventory controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          export ORESLANG_LLVM_COMPILER="$RUNNER_TEMP/scalar-v5-build/oreslang-llvmc"
+          test -f "$ORESLANG_LLVM_COMPILER"
+          test -x "$ORESLANG_LLVM_COMPILER"
+          export ORESLANG_LLVM_COMPILER_SHA256="$(sha256sum "$ORESLANG_LLVM_COMPILER" | cut -d' ' -f1)"
+          [[ "$ORESLANG_LLVM_COMPILER_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          export ORESLANG_REQUIRE_REAL_COMPILER=1
+          echo "COMPILER_SHA256=$ORESLANG_LLVM_COMPILER_SHA256"
+          node --test tests/oresllm-compiler-evidence.test.mjs
+          node --test --test-reporter=tap tests/portable-scalar-v4-real-guest.test.mjs | tee "$RUNNER_TEMP/scalar-v5.tap"
+          grep -Fxq '# tests 26' "$RUNNER_TEMP/scalar-v5.tap"
+          grep -Fxq '# pass 26' "$RUNNER_TEMP/scalar-v5.tap"
+          grep -Fxq '# fail 0' "$RUNNER_TEMP/scalar-v5.tap"
+          grep -Fxq '# cancelled 0' "$RUNNER_TEMP/scalar-v5.tap"
+          grep -Fxq '# skipped 0' "$RUNNER_TEMP/scalar-v5.tap"
+          grep -Fxq '# todo 0' "$RUNNER_TEMP/scalar-v5.tap"
+          test "$(sha256sum "$ORESLANG_LLVM_COMPILER" | cut -d' ' -f1)" = "$ORESLANG_LLVM_COMPILER_SHA256"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          git -C "$RUNNER_TEMP/scalar-v5-llvm" diff --exit-code HEAD
+          git -C "$RUNNER_TEMP/scalar-v5-llvm" log -1 --format='LLVM_SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'SCALAR_V5_REAL_REQUIRED_PASS positive=14 source_reject=6 overflow_trap=4 inventory=2'
