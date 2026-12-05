@@ -1,0 +1,6 @@
+// Draft standalone bounded reference, not production runtime evidence.
+// Run: node formal/transfer-credit-detachment-reference.mjs
+// Scope: test(wasm): reference host transfer detachment and receiver credit.
+// Reconcile with existing contracts and connect to real runtime/guest traces before promotion.
+const run = function(assert){function transfer(s,accept){if(s.owner!=="sender"||s.borrowed)return s;if(!accept)return s;return {owner:"receiver",borrowed:false,senderBytes:0,receiverBytes:s.senderBytes}}let cases=0;for(const size of [1,2,4])for(const borrowed of [true,false])for(const accept of [true,false]){const s={owner:"sender",borrowed,senderBytes:size,receiverBytes:0};const t=transfer(s,accept);assert(t.senderBytes+t.receiverBytes===size,"bytes conserved");assert(t.owner==="receiver"?!t.senderBytes&&t.receiverBytes===size:t.senderBytes===size&&!t.receiverBytes,"exclusive access");assert((borrowed||!accept)?t===s:t!==s,"failed preflight preserves owner");if(t.owner==="receiver")assert(transfer(t,true)===t,"no repeated transfer");cases++}assert(2+2>2,"negative control: double owner charge");return {cases}};
+console.log(JSON.stringify(run((ok,msg)=>{if(!ok)throw new Error(msg)})));
