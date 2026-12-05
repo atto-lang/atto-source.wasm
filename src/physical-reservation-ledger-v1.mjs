@@ -1,13 +1,17 @@
 // Trusted host accounting only. A reclaim acknowledgement is NOT proof of free.
 // Capture trusted initialization intrinsics; no hostile-realm sandbox claim.
 const MAX=(1n<<64n)-1n;
-// Realm-wide monotonic identity prevents two live ledgers issuing the same scalar ticket.
-let nextGlobalTicket=1n;
-function issueTicket(){if(nextGlobalTicket===0n||nextGlobalTicket===MAX)return 0n;return nextGlobalTicket++;}
+const MAX_NAMESPACE=(1n<<24n)-1n;
+const SEQUENCE_LIMIT=(1n<<40n)-1n;
+// Module-realm namespace allocator; never wraps or recycles ledger identities.
+let nextLedgerNamespace=1n;
+function mintLedgerNamespace(){if(nextLedgerNamespace===0n||nextLedgerNamespace>MAX_NAMESPACE)return 0n;return nextLedgerNamespace++;}
 const NativeArray=Array,nativeDefine=Object.defineProperty,nativeFreeze=Object.freeze;
 const nativeCreate=Object.create,nativeSafeInteger=Number.isSafeInteger,NativeRangeError=RangeError;
 export function createPhysicalReservationLedger(cap,capacity=2){
  if(typeof cap!=='bigint'||cap<0n||cap>MAX||!nativeSafeInteger(capacity)||capacity<1||capacity>65536)throw new NativeRangeError('ledger configuration');
+ const ticketNamespace=mintLedgerNamespace();
+ let nextTicketSequence=1n;
  const slots=new NativeArray(capacity);
  for(let i=0;i<capacity;i++){
   nativeDefine(slots,i,{__proto__:null,value:{__proto__:null,generation:1n,charge:0n,receipt:null,ticket:0n}});
@@ -42,7 +46,8 @@ export function createPhysicalReservationLedger(cap,capacity=2){
    for(let i=0;i<capacity;i++){
     const entry=slots[i];
     if(entry.receipt!==null||entry.ticket!==0n||entry.generation===MAX)continue;
-    const ticket=issueTicket();if(ticket===0n)return 0n;
+    if(ticketNamespace===0n||nextTicketSequence===0n||nextTicketSequence>=SEQUENCE_LIMIT)return 0n;
+    const ticket=(ticketNamespace<<40n)|nextTicketSequence++;
     entry.ticket=ticket;entry.charge=bytes;used+=bytes;return ticket;
    }
    return 0n;
