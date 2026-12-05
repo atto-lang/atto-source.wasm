@@ -1,0 +1,46 @@
+name: Actor arena logical backing budget
+on:
+  pull_request:
+    paths:
+      - 'src/actor-arena.mjs'
+      - 'src/actor-frame-bytes.mjs'
+      - 'src/multi-pool-reservation-ledger-v1.mjs'
+      - 'tests/actor-arena*.mjs'
+      - 'verification/formal/actor-arena-logical-backing-budget.smt2'
+      - '.github/workflows/actor-arena-logical-backing-budget.yml'
+  push:
+    branches: ['feat/arena-logical-backing-budget-dec05']
+permissions:
+  contents: read
+jobs:
+  arena:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify proof and actual Wasm host actor arena
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object 'src/actor-arena.mjs')" = f6ec7328d67a0441bff0284203a950d531cb9d27
+          test "$(git hash-object 'tests/actor-arena-logical-backing-budget.test.mjs')" = 1921a34fed258cc474a605cd71b5f295ee2f18fa
+          test "$(git hash-object 'verification/formal/actor-arena-logical-backing-budget.smt2')" = 962c7734589e40d59e54998860f424f86fd500ec
+          test "$(git hash-object src/actor-frame-bytes.mjs)" = 38fdf25cd4cbb559ae4f27d2cac6b42735a85150
+          test "$(git hash-object src/multi-pool-reservation-ledger-v1.mjs)" = fc9709b260575562d2cc9aa76faaa6a2ce977043
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          node --version
+          timeout 60s z3 -smt2 'verification/formal/actor-arena-logical-backing-budget.smt2' > "$RUNNER_TEMP/proof" 2> "$RUNNER_TEMP/err"
+          test ! -s "$RUNNER_TEMP/err"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff -u - "$RUNNER_TEMP/proof"
+          timeout 120s node --test --test-reporter=tap 'tests/actor-arena-logical-backing-budget.test.mjs' tests/actor-arena-backing-transaction.test.mjs tests/actor-arena.test.mjs | tee "$RUNNER_TEMP/arena.tap"
+          grep -Fq 'ARENA_LOGICAL_BUDGET_PASS root_failure=1 stack_failure=1 peer_retirement=1' "$RUNNER_TEMP/arena.tap"
+          grep -Fq 'ARENA_LOGICAL_SLOT_PASS denials=1 reuse=1' "$RUNNER_TEMP/arena.tap"
+          for field in fail cancelled skipped todo; do grep -Fxq "# $field 0" "$RUNNER_TEMP/arena.tap"; done
+          test -z "$(git status --porcelain --untracked-files=all)"
