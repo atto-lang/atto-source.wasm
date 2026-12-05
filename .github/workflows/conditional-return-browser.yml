@@ -1,10 +1,10 @@
 name: Conditional return browser compiler parity
 on:
   pull_request:
-    paths: ['tests/conditional-return-browser-abi.test.mjs','tests/fixtures/conditional-return-selector-corpus.mjs','tests/fixtures/conditional-return-selector-corpus.test.mjs','src/canonical-browser-compiler.mjs','ci/verify-conditional-return-browser.sh','.github/workflows/conditional-return-browser.yml']
+    paths: ['tests/conditional-return-browser-abi.test.mjs','tests/fixtures/scoped-settlement-truth-table.atto','tests/fixtures/conditional-return-selector-corpus.mjs','tests/fixtures/conditional-return-selector-corpus.test.mjs','src/canonical-browser-compiler.mjs','ci/verify-conditional-return-browser.sh','.github/workflows/conditional-return-browser.yml']
   push:
     branches: [main]
-    paths: ['tests/conditional-return-browser-abi.test.mjs','tests/fixtures/conditional-return-selector-corpus.mjs','tests/fixtures/conditional-return-selector-corpus.test.mjs','src/canonical-browser-compiler.mjs','ci/verify-conditional-return-browser.sh','.github/workflows/conditional-return-browser.yml']
+    paths: ['tests/conditional-return-browser-abi.test.mjs','tests/fixtures/scoped-settlement-truth-table.atto','tests/fixtures/conditional-return-selector-corpus.mjs','tests/fixtures/conditional-return-selector-corpus.test.mjs','src/canonical-browser-compiler.mjs','ci/verify-conditional-return-browser.sh','.github/workflows/conditional-return-browser.yml']
 permissions:
   contents: read
 jobs:

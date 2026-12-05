@@ -79,42 +79,54 @@ test('escaped legacy line boundaries and real newlines deny infrastructure failu
  }
 });
 
-test('exact scalar type denial requires independent identical process evidence',()=>{
- const stderr='oreslang-llvmc: arithmetic requires int, got bool at byte 35\n';
+test('typed scalar rejection requires real compiler process evidence and exact staged diagnostic',()=>{
+ const line='oreslang-llvmc: arithmetic requires int, got bool at byte 34';
+ const observed=line+' [file: source.atto]\n';
+ const make=(diagnostic,fields={})=>Object.assign(
+   new Error('command failed (/tmp/isolated/compiler-exact): '+diagnostic),
+   {status:1,signal:null,stdout:'',stderr:diagnostic,...fields});
+ for(const diagnostic of [line,observed,line+' [file: source.ores]\r\n',
+   observed.replace('bool','string')]) {
+   assert.equal(semanticCompilerRejection(make(diagnostic)),true,diagnostic);
+ }
+ for(const fields of [
+   {status:0},{status:2},{status:124},{status:undefined},{signal:'SIGKILL'},
+   {code:'EACCES'},{stdout:'partial LLVM IR'},{stdout:undefined},
+   {stderr:undefined},{stderr:line},{stderr:observed+'other line'}
+ ]) assert.equal(semanticCompilerRejection(make(observed,fields)),false,JSON.stringify(fields));
+ for(const diagnostic of [
+   observed.replace('source.atto','other.atto'), observed.replace('source.atto','../source.atto'),
+   observed.replace('source.atto','source.cpp'), observed.replace('bool','float'),
+   observed.replace('34','-1'), observed.replace('oreslang-llvmc: ',''),
+   observed+'spawn EACCES',observed+'out of memory',observed+'other failure'
+ ]) assert.equal(semanticCompilerRejection(make(diagnostic)),false,diagnostic);
+ assert.equal(semanticCompilerRejection(new Error('command failed (/tmp/compiler-exact): '+observed)),false);
+ assert.equal(semanticCompilerRejection(Object.assign(new Error('command failed (clang): '+observed),{status:1,signal:null,stdout:'',stderr:observed})),false);
+});
+
+test('independent staged Boolean diagnostic requires matching process evidence',()=>{
+ const stderr='oreslang-llvmc: arithmetic requires int, got bool at byte 34 [file: source.atto]\n';
  const front={status:1,signal:null,stdout:'',stderr};
  const bridge={...front,message:'command failed (/tmp/compiler-exact): '+stderr};
  assert.equal(exactScalarTypeRejection(bridge,front),true);
- for(const change of [
-   {status:0},{status:124},{signal:'SIGKILL'},{code:'EACCES'},{cause:new Error('spawn')},
-   {stdout:'partial IR'},{stderr:stderr+'unexpected token'},{stderr:stderr.replace('bool','string')},
-   {message:'command failed (clang): '+stderr},{message:bridge.message+'extra'}
- ]) assert.equal(exactScalarTypeRejection({...bridge,...change},front),false);
- for(const change of [{status:124},{signal:'SIGTERM'},{error:new Error('timeout')},
-   {stdout:'partial IR'},{stderr:stderr+'other failure'},{stderr:stderr.replace('35','36')}])
-   assert.equal(exactScalarTypeRejection(bridge,{...front,...change}),false);
- for(const bad of ['oreslang-llvmc: arithmetic requires int, got string at byte 35\n',
-   'oreslang-llvmc: arithmetic requires int, got bool at byte -1\n',
-   stderr+'other failure\n', 'unexpected syntax']) {
+ for(const delta of [{status:0},{status:124},{signal:'SIGKILL'},{code:'EACCES'},{cause:new Error('spawn')},{stdout:'partial IR'},{stderr:stderr+'extra'},{message:bridge.message+'extra'},{message:'command failed (clang): '+stderr}])
+   assert.equal(exactScalarTypeRejection({...bridge,...delta},front),false);
+ for(const delta of [{status:124},{signal:'SIGTERM'},{error:new Error('timeout')},{stdout:'partial IR'},{stderr:stderr.replace('34','35')},{stderr:stderr.replace('source.atto','main.atto')}])
+   assert.equal(exactScalarTypeRejection(bridge,{...front,...delta}),false);
+ for(const bad of [stderr.replace('bool','string'),stderr.replace('34','-1'),stderr.replace('source.atto','../source.atto'),stderr+'extra',stderr.replace(' [file: source.atto]','')])
    assert.equal(exactScalarTypeRejection({...bridge,stderr:bad,message:'command failed (/tmp/compiler-exact): '+bad},{...front,stderr:bad}),false);
- }
 });
 
-test('staged scalar denial permits only the known source basename mapping',()=>{
- const base='oreslang-llvmc: arithmetic requires int, got bool at byte 34';
- const direct=base+' [file: main.atto]\n';
- const staged=base+' [file: source.atto]\n';
- const front={status:1,signal:null,stdout:'',stderr:direct};
- const bridge={status:1,signal:null,stdout:'',stderr:staged,message:'command failed (/tmp/compiler-exact): '+staged};
- assert.equal(exactScalarTypeRejection(bridge,front),true);
- const withStderr=(stderr)=>({...bridge,stderr,message:'command failed (/tmp/compiler-exact): '+stderr});
- for(const bad of [
-   staged.replace('34','35'),staged.replace('bool','string'),
-   staged.replace('source.atto','main.atto'),staged.replace('source.atto','other.atto'),
-   staged.replace('source.atto','/tmp/source.atto'),base+'\n',
-   staged+'\n',staged+'unexpected token\n',staged.replace('\n','\r\n')
- ]) assert.equal(exactScalarTypeRejection(withStderr(bad),front),false);
- for(const bad of [direct.replace('main.atto','source.atto'),direct.replace('main.atto','other.atto'),
-   base+'\n',direct+'\n']) assert.equal(exactScalarTypeRejection(bridge,{...front,stderr:bad}),false);
- assert.equal(exactScalarTypeRejection({...bridge,message:'command failed (/tmp/compiler-exact): '+direct},front),false);
- assert.equal(exactScalarTypeRejection(bridge,{...front,signal:undefined}),false);
+test('staged denial evidence requires one complete diagnostic and explicit process status',()=>{
+ const line='oreslang-llvmc: arithmetic requires int, got bool at byte 34 [file: source.atto]';
+ const check=(stderr,extra={})=>{
+   const front={status:1,signal:null,stdout:'',stderr,...extra};
+   const bridge={status:1,signal:null,stdout:'',stderr,message:'command failed (/tmp/compiler-exact): '+stderr};
+   return exactScalarTypeRejection(bridge,front);
+ };
+ for(const ending of ['', '\n', '\r\n']) assert.equal(check(line+ending),true);
+ for(const ending of ['\n\n','\r\n\n','\r','\n\r','\nextra\n','\n\nextra']) assert.equal(check(line+ending),false);
+ assert.equal(check(line+'\n',{error:null}),false);
+ assert.equal(check(line+'\n',{signal:undefined}),false);
+ assert.equal(check(line.replace('source.atto','main.atto')+'\n'),false);
 });

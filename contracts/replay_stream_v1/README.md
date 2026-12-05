@@ -36,3 +36,19 @@ The shared guest fixture now contains 80 unique `REPLAY-PASS|...` assertions. Th
 ## December 2 shared Java-qualified reference
 
 The fixture follows the actual 80-check JVM receipt at https://github.com/benefactor-cc/atto-ci/actions/runs/46973517296/job/143794533420: backpressure is checked before ACK, each consumed append payload is fresh, imports have explicit `.atto` suffixes, and the replay library uses canonical `Integer.rem`. The identical ACK-order SMT reference has five UNSAT and two SAT control results. This backend is NOT_EXECUTED for the guest; source alignment and a reference-model pass do not establish native execution, AOT, zero-GC or transport correctness.
+
+## Failure-atomic publication design obligation
+
+`ReplayAppendTransaction.smt2` specifies a **proposed abstract** private staging + atomic publication protocol (six UNSAT obligations, four SAT controls). It assumes a single publication of bytes and metadata; it does not model actual array allocation, scheduling, memory costs or compiler lowering. The direct-write mutation has a SAT witness: at capacity 2, produced 2, sent/acked 1, floor 0, an interrupted write to slot 0 can change a still-retained acknowledged byte while metadata stays unchanged. This is a model witness, not a reproduced runtime failure. The existing source validates ordinary rejected inputs before writing but does not implement this staged transaction. Do not claim allocation/cancellation atomicity until a bounded implementation and fault-injected compiled guest tests establish it. Cancellation after publication needs separate linearization/receipt tests.
+
+## Bounded commit and cancellation receipt reference
+
+`ReplayBoundedCommit.smt2` specifies a one-wrap slot calculation, scratch bounded by the admitted chunk (at most 65,536 bytes), and a committed receipt that cannot be revoked by late cancellation. It assumes owner-exclusive, non-failing, non-suspending publication to a preallocated ring. The Python reference `tests/test_replay_bounded_commit_reference.py` enumerates small capacities, admitted/denied inputs and injected prepublication stops; it is not a production implementation, does not inject actual allocator failures or concurrent cancellation, and does not establish physical memory bounds or guest execution. The late-cancellation input is intentionally ignored after publication in this sequential reference. Actual runtime scheduling, receipt delivery and ownership retirement remain to be implemented and verified.
+
+## Exact ordered receipt transcript
+
+`expected-receipts.txt` is the byte-identical 80-receipt + terminal transcript from LLVM #1315 `tests/run-replay-contract-native.sh` (blob `fb1a84eb2082db4be89b9b1f6ca363d76af6268d`). All 80 labels were independently matched in the pinned WASM source fixture, in order. `scripts/replay-guest-receipts.mjs` checks zero exit, no signal/error/stderr and exact raw stdout. Synthetic transcript mutation tests are admission-harness evidence only; callers must establish exact compiler/artifact provenance and actual execution independently. No guest pass is claimed by this gate.
+
+## Two-file ATP1 project admission
+
+`verify-replay-project-admission.mjs` submits both exact replay files together through the actual direct and transitive browser compiler profiles, in both record orders. Until the complete language slice is implemented, require deterministic artifact-free rejection and successful same-instance scalar project recovery. A future acceptance must be investigated with actual 80-receipt execution; this gate does not certify replay, module/class lowering, or physical allocation.

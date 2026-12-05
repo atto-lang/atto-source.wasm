@@ -71,7 +71,12 @@ JS
   "$tmp/spin.cwasm" > "$tmp/spin.meta"
 spin_pin="$(sed -n 's/^aot_sha256=//p' "$tmp/spin.meta")"
 [[ "$spin_pin" =~ ^[a-f0-9]{64}$ ]] || { echo 'missing spinning AOT digest' >&2; exit 1; }
-test "$("$runner" --tenant-fuel-starvation-smoke "$tmp/spin.cwasm" "$spin_pin" 1000000)" = 'wasmtime_tenant_fuel_starvation=ok'
+timeout 180s "$runner" --tenant-fuel-starvation-smoke "$tmp/spin.cwasm" "$spin_pin" 1000000 > "$tmp/fuel.out" 2> "$tmp/fuel.err"
+cat "$tmp/fuel.out" "$tmp/fuel.err"
+test "$(cat "$tmp/fuel.out")" = 'wasmtime_tenant_fuel_starvation=ok'
+for receipt in 'TENANT_DUAL_OBLIGATION_PASS histories=64 guest_faults=32 drain_orders=2' 'TENANT_BROKER_RETIREMENT_PASS histories=128 transitions=512' 'TENANT_REGISTRY_SHUTDOWN_PASS closed_admission=1 dual_drain=1' 'TENANT_REGISTRY_POLL_PASS idle_retired=1 debt_preserved=1'; do
+  test "$(grep -Fxc "$receipt" "$tmp/fuel.err")" = 1
+done
 if "$runner" --tenant-fuel-starvation-smoke "$tmp/spin.cwasm" "$(printf '0%.0s' {1..64})" > /dev/null 2>&1; then
   echo 'insecure development digest mismatch was accepted' >&2; exit 1
 fi

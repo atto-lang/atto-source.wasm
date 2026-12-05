@@ -87,8 +87,19 @@ export class TemporalControlRef32Table {
         write: (offset, byte) => this.write(lease, offset, byte)
       });
       const result = body(view);
-      if (result !== null && (typeof result === 'object' || typeof result === 'function') &&
-          typeof result.then === 'function') throw new TypeError('E_TEMPORAL_ASYNC_SCOPE');
+      if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+        // Observe actual native Promise rejection without invoking an arbitrary
+        // thenable's then method (which could run user code synchronously).
+        // The intrinsic accepts cross-realm Promises as well. Trusted built-ins
+        // and ordinary Promise species are part of this host-only contract.
+        let native = false;
+        try {
+          Promise.prototype.then.call(result, undefined, () => {});
+          native = true;
+        } catch { /* Not an ordinary native Promise; inspect then below. */ }
+        if (native || typeof result.then === 'function')
+          throw new TypeError('E_TEMPORAL_ASYNC_SCOPE');
+      }
       return result;
     } finally {
       this.release(lease);

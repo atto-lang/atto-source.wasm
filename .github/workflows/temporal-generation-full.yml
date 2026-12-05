@@ -1,0 +1,26 @@
+name: Actual temporal full generation boundary
+on:
+  pull_request:
+    paths: ['src/control-ref32-v1.mjs','src/temporal-control-ref32-v1.mjs','tests/temporal-generation-full.test.mjs','.github/workflows/temporal-generation-full.yml']
+  push:
+    branches: [main]
+    paths: ['src/control-ref32-v1.mjs','src/temporal-control-ref32-v1.mjs','tests/temporal-generation-full.test.mjs','.github/workflows/temporal-generation-full.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          node --test tests/temporal-generation-full.test.mjs tests/temporal-control-ref32-v1.test.mjs | tee "$RUNNER_TEMP/result"
+          grep -F 'TEMPORAL_GENERATION_FULL_PASS cycles=8190 stale=16380 foreign=8190 denied=64' "$RUNNER_TEMP/result"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/result"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/result"
+          git diff --exit-code HEAD --

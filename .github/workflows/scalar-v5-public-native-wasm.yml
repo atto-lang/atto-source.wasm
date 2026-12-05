@@ -10,7 +10,7 @@ on:
       - '.github/workflows/scalar-v5-public-native-wasm.yml'
   push:
     branches:
-      - 'test/scalar-v5-public-llvm-required-20261202'
+      - 'fix/scalar-v5-structured-file-diagnostic-20261204'
     paths:
       - '.github/workflows/scalar-v5-public-native-wasm.yml'
 permissions:

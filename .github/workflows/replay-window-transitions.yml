@@ -1,0 +1,80 @@
+name: Replay window abstract transition safety
+on:
+  pull_request:
+    paths:
+      - 'contracts/replay_stream_v1/replay_stream.atto'
+      - 'contracts/replay_stream_v1/ReplayWindowTransitions.smt2'
+      - 'contracts/replay_stream_v1/ReplayIndexDomain.smt2'
+      - 'contracts/replay_stream_v1/ReplayStorageExtent.smt2'
+      - 'contracts/replay_stream_v1/ReplayAppendTransaction.smt2'
+      - 'contracts/replay_stream_v1/ReplayBoundedCommit.smt2'
+      - 'tests/test_replay_bounded_commit_reference.py'
+      - 'contracts/replay_stream_v1/expected-receipts.txt'
+      - 'scripts/replay-guest-receipts.mjs'
+      - 'tests/replay-guest-receipts.test.mjs'
+      - '.github/workflows/replay-window-transitions.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'contracts/replay_stream_v1/replay_stream.atto'
+      - 'contracts/replay_stream_v1/ReplayWindowTransitions.smt2'
+      - 'contracts/replay_stream_v1/ReplayIndexDomain.smt2'
+      - 'contracts/replay_stream_v1/ReplayStorageExtent.smt2'
+      - 'contracts/replay_stream_v1/ReplayAppendTransaction.smt2'
+      - 'contracts/replay_stream_v1/ReplayBoundedCommit.smt2'
+      - 'tests/test_replay_bounded_commit_reference.py'
+      - 'contracts/replay_stream_v1/expected-receipts.txt'
+      - 'scripts/replay-guest-receipts.mjs'
+      - 'tests/replay-guest-receipts.test.mjs'
+      - '.github/workflows/replay-window-transitions.yml'
+permissions:
+  contents: read
+jobs:
+  abstract-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact abstract sequential model
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object contracts/replay_stream_v1/replay_stream.atto)" = d223d1ac27c0684214173a8d87429f5aae5484ec
+          test "$(git hash-object contracts/replay_stream_v1/ReplayWindowTransitions.smt2)" = 946b4ef3c6d2410c47010c6318a09c68df4544b0
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          actual="$(z3 -T:30 contracts/replay_stream_v1/ReplayWindowTransitions.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          printf '%s\n' "$actual"
+          test "$(git hash-object contracts/replay_stream_v1/ReplayIndexDomain.smt2)" = 5f631876462079c46e44f85ff243d93bfbc3490f
+          index_actual="$(z3 -T:30 contracts/replay_stream_v1/ReplayIndexDomain.smt2)"
+          test "$index_actual" = "$(printf '%s\n' unsat unsat unsat unsat sat sat)"
+          printf '%s\n' "$index_actual"
+          echo 'REPLAY_INDEX_DOMAIN_ABSTRACT_PASS unsat=4 sat=2 guest_executed=0'
+          test "$(git hash-object contracts/replay_stream_v1/ReplayStorageExtent.smt2)" = cb540c991613ee2790c1f4cf2511f1e793206c59
+          storage_actual="$(z3 -T:30 contracts/replay_stream_v1/ReplayStorageExtent.smt2)"
+          test "$storage_actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat)"
+          printf '%s\n' "$storage_actual"
+          echo 'REPLAY_STORAGE_EXTENT_ABSTRACT_PASS unsat=5 sat=3 guest_executed=0'
+          test "$(git hash-object contracts/replay_stream_v1/ReplayAppendTransaction.smt2)" = d6fd4410704d07abcfe2a5d903f895f7368e3668
+          transaction_actual="$(z3 -T:30 contracts/replay_stream_v1/ReplayAppendTransaction.smt2)"
+          test "$transaction_actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          printf '%s\n' "$transaction_actual"
+          echo 'REPLAY_APPEND_TRANSACTION_ABSTRACT_PASS unsat=6 sat=4 guest_executed=0'
+          test "$(git hash-object contracts/replay_stream_v1/ReplayBoundedCommit.smt2)" = ee7d27d5e10bc6aa9e61c4eb68fd5c451d90ebaa
+          bounded_actual="$(z3 -T:30 contracts/replay_stream_v1/ReplayBoundedCommit.smt2)"
+          test "$bounded_actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat)"
+          printf '%s\n' "$bounded_actual"
+          test "$(git hash-object tests/test_replay_bounded_commit_reference.py)" = b4e9a9f9d3236679158bff1fb35f8a523df6f620
+          python3 tests/test_replay_bounded_commit_reference.py -v
+          echo 'REPLAY_BOUNDED_COMMIT_REFERENCE_PASS unsat=7 sat=5 guest_executed=0'
+          node --test tests/replay-guest-receipts.test.mjs
+          git diff --exit-code HEAD
+          echo 'REPLAY_WINDOW_TRANSITIONS_ABSTRACT_PASS unsat=9 sat=4 guest_executed=0'

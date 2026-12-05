@@ -23,29 +23,31 @@ export function semanticCompilerRejection(error) {
   // infrastructure failures merely because they use "forbidden"/"removed"
   // instead of "unsupported". Keep these conditional on compiler-exact and
   // the existing infrastructure-denial screen above.
+  // A typed arithmetic rejection must be a real compiler-stage exit, not
+  // merely diagnostic-looking text. The pinned frontend appends the staged
+  // input basename; allow only the bridge-owned names and no extra lines.
+  if (/^oreslang-llvmc:[ \t]+arithmetic requires int, got (?:bool|string) at byte [0-9]+(?: \[file: source\.(?:atto|ores)\])?[ \t]*\r?\n?$/.test(diagnostics)) {
+    return error.status === 1 && error.signal == null && error.code === undefined &&
+      typeof error.stdout === 'string' && error.stdout.trim() === '' &&
+      typeof error.stderr === 'string' && error.stderr.replace(/\r\n/g,'\n') === diagnostics.replace(/\r\n/g,'\n');
+  }
   return /\b(?:syntax|unexpected|unknown|unbound|unsupported|invalid|expected|literal|identifier|parse|operator|division|separator)\b/i.test(diagnostics) ||
     /\b(?:async|critical|suspends)\b[^\r\n]{0,160}\b(?:modifier|forbidden|removed|disallowed|incompatible)\b/i.test(diagnostics);
 }
 
-// Narrow typed-scalar denial: independently execute the exact staged compiler
-// with the bridge's flags. Do not accept a diagnostic substring, nonzero exit
-// alone, host preflight, partial IR, signal, or unrelated executable failure.
+// Cross-check the Boolean denial with a second invocation of the exact
+// compiler, using the same staged basename and bridge flags. No normalization
+// of filenames or byte positions is permitted.
 export function exactScalarTypeRejection(error, frontend) {
-  if (!error || !frontend || frontend.error || frontend.signal !== null ||
-      frontend.status !== 1 || typeof frontend.stdout !== 'string' ||
-      frontend.stdout.trim() !== '' || typeof frontend.stderr !== 'string' ||
-      error.status !== 1 || error.signal !== null || error.code !== undefined ||
-      error.cause !== undefined || typeof error.stdout !== 'string' ||
-      error.stdout.trim() !== '' || typeof error.stderr !== 'string') return false;
-  // Only the two known basenames may differ. Preserve the diagnostic kind,
-  // byte offset, whitespace and line ending exactly; never strip arbitrary paths.
-  const diagnostic = /^(oreslang-llvmc:[ \t]+arithmetic requires int, got bool at byte [0-9]+)(?: \[file: (main\.atto|source\.atto)\])?(\r?\n?)$/;
-  const direct = diagnostic.exec(frontend.stderr), staged = diagnostic.exec(error.stderr);
-  if (!direct || !staged || direct[0] !== frontend.stderr || staged[0] !== error.stderr ||
-      direct[1] !== staged[1] || direct[3] !== staged[3] ||
-      !((direct[2] === 'main.atto' && staged[2] === 'source.atto') ||
-        (direct[2] === undefined && staged[2] === undefined))) return false;
+  if (!error || !frontend || frontend.error !== undefined || frontend.signal !== null ||
+      frontend.status !== 1 || typeof frontend.stdout !== 'string' || frontend.stdout.trim() !== '' ||
+      typeof frontend.stderr !== 'string' || error.status !== 1 ||
+      error.signal !== null || error.code !== undefined || error.cause !== undefined ||
+      typeof error.stdout !== 'string' || error.stdout.trim() !== '' ||
+      error.stderr !== frontend.stderr) return false;
+  const diagnostic = /^oreslang-llvmc:[ \t]+arithmetic requires int, got bool at byte [0-9]+ \[file: source\.atto\](?:\r?\n)?$/.exec(frontend.stderr);
+  if (!diagnostic || diagnostic[0] !== frontend.stderr) return false;
   const prefix = /^command failed \([^\r\n)]*\/compiler-exact\): /;
-  if (typeof error.message !== 'string' || !prefix.test(error.message)) return false;
-  return error.message.replace(prefix, '') === error.stderr;
+  return typeof error.message === 'string' && prefix.test(error.message) &&
+    error.message.replace(prefix, '') === frontend.stderr;
 }
