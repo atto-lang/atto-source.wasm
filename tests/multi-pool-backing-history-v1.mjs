@@ -17,7 +17,7 @@ function run(mode){
     assert.equal(bank.read(token,p,i),entry[p][i],'model byte mismatch');checkedBytes++;
    }
   }
-  function token(){return all.length?all[random(all.length)]:other;}
+  function token(){const keys=[...live.keys()];if(keys.length&&random(2)===0)return keys[random(keys.length)];return all.length?all[random(all.length)]:other;}
   for(let step=0;step<rounds;step++){
    const op=random(7),p=random(3)-1,i=random(7)-1,v=random(256);
    if(step===rounds-64){bank.close();shut=true;closed++;}
