@@ -1,0 +1,46 @@
+name: Recur parallel-copy actual compiler differential
+on:
+  pull_request:
+    paths: ['tests/recur-parallel-copy-browser-bridge.mjs', '.github/workflows/recur-parallel-copy-differential.yml', 'src/**', 'package.json']
+  push:
+    paths: ['tests/recur-parallel-copy-browser-bridge.mjs', '.github/workflows/recur-parallel-copy-differential.yml', 'src/**', 'package.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Execute exact source and actual guest differential
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object tests/recur-parallel-copy-browser-bridge.mjs)" = e2b026be5d2bc47d33df7cde3d0d7b367426cf73
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustup toolchain install 1.85.1 --profile minimal
+          rustup target add wasm32-unknown-unknown --toolchain 1.85.1
+          export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
+          export GIT_TERMINAL_PROMPT=0
+          git init "$RUNNER_TEMP/rs"
+          git -C "$RUNNER_TEMP/rs" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-source.rs.git b3bc08ff571b0844031057540235ce650e36428c
+          git -C "$RUNNER_TEMP/rs" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/rs" rev-parse HEAD)" = b3bc08ff571b0844031057540235ce650e36428c
+          test "$(git -C "$RUNNER_TEMP/rs" rev-parse HEAD^{tree})" = 8d6f59852f7f76296f389e25d87abfb656c2d540
+          (cd "$RUNNER_TEMP/rs"; cargo +1.85.1 rustc --locked --offline --release --lib --target wasm32-unknown-unknown -- -C link-arg=--max-memory=67108864)
+          export ATTO_BROWSER_COMPILER="$RUNNER_TEMP/rs/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
+          export ATTO_BROWSER_COMPILER_SHA256="$(sha256sum "$ATTO_BROWSER_COMPILER" | cut -d' ' -f1)"
+          node tests/recur-parallel-copy-browser-bridge.mjs | tee "$RUNNER_TEMP/differential.log"
+          grep -Fx 'WASM_BRIDGE_RECUR_COPY_PASS delegated_rust_compiler=158' "$RUNNER_TEMP/differential.log"
+          echo "COMPILER_WASM_SHA256=$ATTO_BROWSER_COMPILER_SHA256"
+          git diff --exit-code HEAD --
