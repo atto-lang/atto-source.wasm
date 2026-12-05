@@ -116,3 +116,37 @@ test('existing sandbox worker still uses import-empty Wasm instantiation',async(
   assert.match(library,/pub fnc manual_clock\(/);
   // Host JSPI is not yet compiler-emitted Atto; do not claim guest parity.
 });
+
+
+test('old physical wake cannot consume a rearmed JSPI suspension',async()=>{
+  const h=fakeClock({capacity:1});
+  const p=h.host.sleep_ns(100n);
+  const stale=[...h.events.values()][0].fn;
+  h.wake(20n);
+  const active=[...h.events.entries()][0];
+  h.set(100n);
+  stale();stale();
+  assert.deepEqual([...h.events.entries()],[active]);
+  assert.equal(h.host.pending,1);
+  assert.equal(h.host.close(),true);
+  await assert.rejects(p,/TimeHostClosed/);
+  assert.equal(h.events.size,0);
+  assert.equal(h.host.pending,0);
+  active[1].fn();
+  assert.equal(h.events.size,0);
+});
+
+test('unregister failure and late callbacks do not double-retire a logical wait',async()=>{
+  let callback;
+  const host=createTimeJspiBoundary({
+    Suspending:FakeSuspending,now_ns:()=>0n,
+    register:fn=>{callback=fn;return 1;},
+    unregister:()=>{throw Error('unregister failed');},max_pending:1
+  });
+  const p=host.sleep_ns(100n);
+  assert.equal(host.close(),true);
+  await assert.rejects(p,/TimeHostClosed/);
+  callback();callback();
+  assert.equal(host.pending,0);
+  assert.equal(host.close(),false);
+});
