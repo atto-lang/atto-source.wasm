@@ -48,3 +48,7 @@ The fixture follows the actual 80-check JVM receipt at https://github.com/benefa
 ## Exact ordered receipt transcript
 
 `expected-receipts.txt` is the byte-identical 80-receipt + terminal transcript from LLVM #1315 `tests/run-replay-contract-native.sh` (blob `fb1a84eb2082db4be89b9b1f6ca363d76af6268d`). All 80 labels were independently matched in the pinned WASM source fixture, in order. `scripts/replay-guest-receipts.mjs` checks zero exit, no signal/error/stderr and exact raw stdout. Synthetic transcript mutation tests are admission-harness evidence only; callers must establish exact compiler/artifact provenance and actual execution independently. No guest pass is claimed by this gate.
+
+## Two-file ATP1 project admission
+
+`verify-replay-project-admission.mjs` submits both exact replay files together through the actual direct and transitive browser compiler profiles, in both record orders. Until the complete language slice is implemented, require deterministic artifact-free rejection and successful same-instance scalar project recovery. A future acceptance must be investigated with actual 80-receipt execution; this gate does not certify replay, module/class lowering, or physical allocation.
