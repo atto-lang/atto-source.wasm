@@ -10,9 +10,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // an issuer ID, even after its queue is dropped. No cross-process authority.
 static NEXT_ISSUER: AtomicU64 = AtomicU64::new(1);
 fn allocate_issuer(counter: &AtomicU64) -> Result<u64, &'static str> {
-    counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-        if n == 0 { None } else { n.checked_add(1) }
-    }).map_err(|_| "queue issuer exhausted")
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        if current == 0 { return Err("queue issuer exhausted"); }
+        let next = current.checked_add(1).ok_or("queue issuer exhausted")?;
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Ok(current),
+            Err(observed) => current = observed,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -271,6 +277,53 @@ mod tests {
         for _ in 0..64 {
             assert_eq!(allocate_issuer(&counter), Err("queue issuer exhausted"));
             assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+        }
+    }
+
+    #[test]
+    fn every_ticket_field_is_authenticated_without_ledger_mutation() {
+        // Independently perturb exactly one full-width identity field at a time.
+        // This is a trusted host test; guest code cannot construct these tickets.
+        fn altered(mut t: Ticket, field: usize) -> Ticket {
+            const HIGH: u64 = 1u64 << 63;
+            match field {
+                0 => t.issuer ^= HIGH,
+                1 => t.generation ^= HIGH,
+                2 => t.lock_id ^= HIGH,
+                3 => t.sequence ^= HIGH,
+                4 => t.operation_id ^= HIGH,
+                5 => t.actor.id ^= HIGH,
+                6 => t.actor.incarnation ^= HIGH,
+                _ => unreachable!(),
+            }
+            t
+        }
+        fn state(q: &DurableLockQueues) -> (Snapshot, u64, HashSet<u64>,
+            HashSet<ActorKey>, Vec<(Ticket, usize, bool)>) {
+            (q.snapshot(), q.next_seq, q.operations.clone(), q.running.clone(),
+                q.lanes[&7].iter().map(|e| (e.ticket, e.bytes, e.claimed)).collect())
+        }
+        for field in 0..7 {
+            let mut q = DurableLockQueues::new(1, Limits::default()).unwrap();
+            let (head, _) = q.enqueue(actor(1), 7, 1, 2).unwrap();
+            let (waiter, _) = q.enqueue(actor(2), 7, 2, 3).unwrap();
+            let bad_head = altered(head, field);
+            let bad_waiter = altered(waiter, field);
+            let before = state(&q);
+            assert!(q.claim(bad_head).is_err(), "claim field {field}");
+            assert_eq!(state(&q), before);
+            assert!(q.cancel_head(bad_head).is_err(), "cancel head field {field}");
+            assert_eq!(state(&q), before);
+            assert!(q.cancel_waiter(bad_waiter).is_err(), "cancel waiter field {field}");
+            assert_eq!(state(&q), before);
+            assert_eq!(q.claim(head), Ok(true));
+            let claimed = state(&q);
+            assert!(q.finish(bad_head).is_err(), "finish field {field}");
+            assert_eq!(state(&q), claimed);
+            assert_eq!(q.finish(head), Ok(Some(waiter)));
+            assert_eq!(q.cancel_head(waiter), Ok(None));
+            q.quiesce();
+            assert!(q.drained());
         }
     }
 
