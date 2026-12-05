@@ -17,14 +17,18 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Standalone native host tests with overflow checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object aot-host/run/src/durable_lock_queues.rs)" = "$(git rev-parse HEAD:aot-host/run/src/durable_lock_queues.rs)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           rustc --version
           for opt in 0 3; do
             rustc --edition=2021 --test -D warnings -C overflow-checks=yes -C opt-level="$opt" aot-host/run/src/durable_lock_queues.rs -o "$RUNNER_TEMP/queue-$opt"
-            "$RUNNER_TEMP/queue-$opt" --nocapture | tee "$RUNNER_TEMP/queue-$opt.log"
-            grep -F '4 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/queue-$opt.log"
+            timeout 120s "$RUNNER_TEMP/queue-$opt" --nocapture | tee "$RUNNER_TEMP/queue-$opt.log"
+            grep -E '^test result: ok\. 8 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/queue-$opt.log"
           done
           git diff --exit-code HEAD
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
