@@ -4,6 +4,7 @@ import {runIsolatedCoreGuest, GuestWorkerRetirementUnconfirmed} from "./isolated
 // Node/V8 Worker threads are not OS process security boundaries.
 export class OresVM {
   #tenants = new Map();
+  #handles = new WeakMap();
   #nextGeneration = 1;
   #maxTenants;
   #maxWorkers;
@@ -20,15 +21,17 @@ export class OresVM {
 
   #check(handle) {
     if (!handle || typeof handle !== "object") throw new Error("invalid isolate handle");
-    const state = this.#tenants.get(handle.tenantId);
-    if (!state || state.handle !== handle || state.generation !== handle.generation)
+    // Authenticate object identity before reading any caller-controlled property.
+    // Forged accessors and proxies must never execute during authority rejection.
+    const state = this.#handles.get(handle);
+    if (!state || state.handle !== handle || this.#tenants.get(state.tenantId) !== state)
       throw new Error("stale or foreign isolate handle");
     return state;
   }
 
   createIsolate({tenantId, maxWorkers = 1} = {}) {
     if (typeof tenantId !== "string" || tenantId.length === 0 || tenantId.length > 128 ||
-        !/^[A-Za-z0-9_.-]+$/.test(tenantId)) throw new TypeError("invalid tenant id");
+        tenantId === "." || tenantId === ".." || /[^A-Za-z0-9_.-]/.test(tenantId)) throw new TypeError("invalid tenant id");
     if (!Number.isSafeInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > this.#maxWorkers)
       throw new RangeError("invalid tenant worker quota");
     if (this.#tenants.has(tenantId)) throw new Error("duplicate tenant");
@@ -36,7 +39,9 @@ export class OresVM {
     if (!Number.isSafeInteger(this.#nextGeneration)) throw new Error("generation exhausted");
     const generation = this.#nextGeneration++;
     const handle = Object.freeze({tenantId, generation});
-    this.#tenants.set(tenantId, {generation, handle, phase: "created", maxWorkers, active: 0});
+    const state = {tenantId, generation, handle, phase: "created", maxWorkers, active: 0};
+    this.#tenants.set(tenantId, state);
+    this.#handles.set(handle, state);
     return handle;
   }
 
@@ -88,12 +93,13 @@ export class OresVM {
   destroy(handle) {
     const s = this.#check(handle);
     if (s.phase !== "stopped") throw new Error("isolate must stop before destruction");
-    this.#tenants.delete(handle.tenantId);
+    this.#handles.delete(handle);
+    this.#tenants.delete(s.tenantId);
   }
 
   snapshot(handle) {
     const s = this.#check(handle);
-    return Object.freeze({tenantId: handle.tenantId, generation: s.generation,
+    return Object.freeze({tenantId: s.tenantId, generation: s.generation,
       phase: s.phase, activeWorkers: s.active, maxWorkers: s.maxWorkers});
   }
 }

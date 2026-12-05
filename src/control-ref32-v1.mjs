@@ -43,3 +43,70 @@ export function decode_control_ref32_v1(word) {
   }
   return {slot_index: low - 1, generation};
 }
+
+// Host-only authority table. The numeric storage word never grants access.
+// Each issued ticket is branded by this table's private WeakMap, and the
+// live slot must still contain that exact ticket and generation.
+export class ScopedControlRef32Table {
+  #slots = [];
+  #free = [];
+  #tickets = new WeakMap();
+  #retired = false;
+  #capacity;
+  #generation_limit;
+  constructor(capacity, generation_limit = CONTROL_REF32_GENERATION_LIMIT) {
+    if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > CONTROL_REF32_SLOT_LIMIT ||
+        !Number.isSafeInteger(generation_limit) || generation_limit < 1 ||
+        generation_limit > CONTROL_REF32_GENERATION_LIMIT) throw new RangeError('E_CONTROL_REF32_CONFIG');
+    this.#capacity = capacity;
+    this.#generation_limit = generation_limit;
+  }
+  // Read-only preflight for trusted single-agent callers that must reserve
+  // allocation capacity before constructing an expensive backing value.
+  require_issue_capacity() {
+    if (this.#retired) throw new RangeError('E_CONTROL_REF32_RETIRED');
+    if (!this.#free.length && this.#slots.length >= this.#capacity)
+      throw new RangeError('E_CONTROL_REF32_FULL');
+  }
+  issue(value) {
+    this.require_issue_capacity();
+    let index;
+    if (this.#free.length) index = this.#free.pop();
+    else {
+      index = this.#slots.length;
+      this.#slots.push({generation:1, ticket:null, value:undefined});
+    }
+    const slot = this.#slots[index];
+    const ticket = Object.freeze({word:encode_control_ref32_v1(index, slot.generation)});
+    this.#tickets.set(ticket, index);
+    slot.value = value;
+    slot.ticket = ticket;
+    return ticket;
+  }
+  #validate(ticket) {
+    if (this.#retired) throw new RangeError('E_CONTROL_REF32_RETIRED');
+    const index = this.#tickets.get(ticket);
+    if (index === undefined) throw new RangeError('E_CONTROL_REF32_AUTHORITY');
+    const slot = this.#slots[index];
+    if (slot.ticket !== ticket) throw new RangeError('E_CONTROL_REF32_AUTHORITY');
+    return index;
+  }
+  resolve(ticket) { return this.#slots[this.#validate(ticket)].value; }
+  release(ticket) {
+    const index = this.#validate(ticket);
+    const slot = this.#slots[index];
+    this.#tickets.delete(ticket);
+    slot.ticket = null;
+    slot.value = undefined;
+    if (slot.generation < this.#generation_limit) {
+      slot.generation++;
+      this.#free.push(index);
+    }
+  }
+  retire() {
+    this.#retired = true;
+    this.#slots = [];
+    this.#free = [];
+    this.#tickets = new WeakMap();
+  }
+}

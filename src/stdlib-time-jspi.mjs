@@ -1,3 +1,5 @@
+import {create_phase_locked_interval} from './phase-locked-interval-host.mjs';
+import {phase_locked_next} from './phase-locked-release.mjs';
 // Explicit, opt-in JSPI timer host boundary for the future std/time guest ABI.
 // NOT wired into the existing no-import guest-worker admission path.
 const MAX_NS=(1n<<63n)-1n, NS_PER_MS=1000000n, TIMER_MAX_MS=2147483647n;
@@ -46,33 +48,49 @@ export function createTimeJspiBoundary({
     if(closed)throw error('TimeHostClosed');
     const started=sample();
     if(delay>MAX_NS-started)throw error('DeadlineOverflow');
+    return waitUntil(started+delay,started);
+  }
+  function sleepUntil(due,minimum){
+    if(typeof due!=='bigint'||due<0n||due>MAX_NS)throw error('InvalidDeadline');
+    if(closed)throw error('TimeHostClosed');
+    const started=sample();
+    if(started<minimum)throw error('ClockWentBackwards');
+    return waitUntil(due,started,true);
+  }
+  function waitUntil(due,started,withReceipt=false){
+    if(closed)throw error('TimeHostClosed');
     if(live.size>=max_pending)throw error('TimerCapacityExceeded');
-    const due=started+delay;
-    let last=started,handle=null,finished=false;
+    let last=started,handle=null,finished=false,armed=null;
     return new Promise((resolve,reject)=>{
       const record={cancel:()=>finish(error('TimeHostClosed'))};
-      const finish=err=>{
+      const finish=(err,receipt)=>{
         if(finished)return;
         finished=true;
+        armed=null;
         if(handle!==null){
           const h=handle;handle=null;
           try{unregister(h)}catch(e){err??=e}
         }
         live.delete(record);
-        if(err)reject(err);else resolve();
+        if(err)reject(err);else resolve(withReceipt?receipt:undefined);
       };
       const arm=ms=>{
+        if(finished)return;
+        // A physical wake registration owns one fresh callback identity.
+        const ticket={};armed=ticket;
         let returned=false;
         try {
           const h=register(()=>{
+            if(finished||armed!==ticket)return;
             if(!returned){finish(error('SynchronousTimerCallback'));return;}
+            armed=null;
             handle=null;
-            if(finished)return;
             let now;
             try{now=sample()}catch(e){finish(e);return;}
+            if(finished)return;
             if(now<last){finish(error('ClockWentBackwards'));return;}
             last=now;
-            if(now>=due){finish();return;}
+            if(now>=due){finish(undefined,now);return;}
             arm(boundedDelay(due-now));
           },ms);
           returned=true;
@@ -82,7 +100,7 @@ export function createTimeJspiBoundary({
       };
       live.add(record);
       if(closed){finish(error('TimeHostClosed'));return;}
-      arm(delay===0n?0:boundedDelay(delay));
+      arm(due<=started?0:boundedDelay(due-started));
     });
   }
   // WebAssembly.Suspending is mandatory. Do not convert Promise into a
@@ -91,6 +109,10 @@ export function createTimeJspiBoundary({
   return Object.freeze({
     sleep_ns,
     monotonic_now:sample,
+    // Trusted host API; not included in the guest import ABI.
+    phase_locked_interval(period){
+      return create_phase_locked_interval({period,sample,wait_until:sleepUntil,next_release:phase_locked_next,is_open:()=>!closed});
+    },
     get pending(){return live.size;},
     close(){
       if(closed)return false;

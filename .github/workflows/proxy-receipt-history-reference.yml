@@ -1,0 +1,35 @@
+name: Exact trusted-host receipt reference
+on:
+  pull_request:
+    paths:
+      - 'src/proxy-receipt-gate-v1.mjs'
+      - 'tests/proxy-receipt-history-reference.mjs'
+      - '.github/workflows/proxy-receipt-history-reference.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute existing host implementation against shared candidate relation
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/proxy-receipt-gate-v1.mjs)" = 8960605710f80de5189dce557f8c25a64bc3e29a
+          test "$(git hash-object tests/proxy-receipt-history-reference.mjs)" = 3a8430aefc181207acb00f966a41067a91aa1dcd
+          node --version
+          node --test tests/proxy-receipt-gate-v1.test.mjs
+          actual="$(timeout 120s node tests/proxy-receipt-history-reference.mjs)"
+          test "$actual" = 'JS_HOST_PROXY_RECEIPT_REFERENCE_PASS states=19 edges=2052 accepted=45 identity_denied=1881 triples=110808 serializations=664848 transitions=1994544 invalid_expected=9'
+          printf '%s\n' "$actual"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

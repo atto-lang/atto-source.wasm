@@ -1,0 +1,32 @@
+name: Wasm host pinned continuation identity refinement
+on:
+  pull_request:
+    paths: ['tests/pinned-continuation-identity-refinement.mjs', 'src/pinned-continuation-gate.mjs', '.github/workflows/pinned-continuation-identity-refinement.yml', 'tests/pinned-continuation-lifecycle-product.mjs']
+  push:
+    branches: [main]
+    paths: ['tests/pinned-continuation-identity-refinement.mjs', 'src/pinned-continuation-gate.mjs', '.github/workflows/pinned-continuation-identity-refinement.yml', 'tests/pinned-continuation-lifecycle-product.mjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Execute actual host ledger and identity model
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node tests/pinned-continuation-identity-refinement.mjs | tee "$RUNNER_TEMP/identity.log"
+          grep -F 'WASM_PINNED_IDENTITY_PASS ' "$RUNNER_TEMP/identity.log"
+          node tests/pinned-continuation-lifecycle-product.mjs
+          node --test tests/pinned-continuation-gate.test.mjs tests/pinned-continuation-terminal-loan-fence-20261105.test.mjs
+          git diff --exit-code HEAD --

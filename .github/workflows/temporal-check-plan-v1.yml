@@ -1,0 +1,21 @@
+name: Temporal CFG check plan
+on:
+  pull_request:
+    paths: ['src/temporal-check-plan-v1.mjs','tests/temporal-check-plan-v1.test.mjs','.github/workflows/temporal-check-plan-v1.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node --test tests/temporal-check-plan-v1.test.mjs
+          git diff --exit-code HEAD --

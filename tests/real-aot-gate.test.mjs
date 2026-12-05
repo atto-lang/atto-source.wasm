@@ -28,7 +28,7 @@ test("AOT gate requires independently pinned builder and runner hashes",async()=
   const {verifyRealSourceToAot}=await import("../scripts/verify-real-aot.mjs");
   await assert.rejects(verifyRealSourceToAot({
     compiler:"/bin/false",compilerSha256:"0".repeat(64),llvmSourceSha:"0".repeat(40),
-    builder:"/bin/false",runner:"/bin/false"
+    builder:"/bin/false",runner:"/bin/false",builderSha256:null,runnerSha256:null
   }),/pinned AOT builder and development runner SHA-256 values are required/);
 });
 test("AOT gate rejects altered builder or runner bytes before execution",async()=>{

@@ -1,0 +1,30 @@
+name: Real Wasm Worker scheduler dispatch (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['src/pooled-actor-host.mjs', 'tests/pooled-actors.test.mjs', '.github/workflows/pooled-scheduler-dispatch-host.yml']
+  push:
+    branches: [main]
+    paths: ['src/pooled-actor-host.mjs', 'tests/pooled-actors.test.mjs', '.github/workflows/pooled-scheduler-dispatch-host.yml']
+permissions:
+  contents: read
+jobs:
+  workers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Exact head and real Worker suite
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+          clang --version
+          node --test --test-name-pattern='scheduler mode|unsupported scheduler' tests/pooled-actors.test.mjs

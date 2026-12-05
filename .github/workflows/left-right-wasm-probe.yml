@@ -1,0 +1,23 @@
+name: Left-Right shared-memory Wasm host probe
+on:
+  pull_request:
+    paths:
+      - 'experiments/left_right_probe.*'
+      - '.github/workflows/left-right-wasm-probe.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          clang --version
+          for opt in 0 2; do
+            clang --target=wasm32 -O"$opt" -matomics -mbulk-memory -nostdlib -Wl,--no-entry,--import-memory,--shared-memory,--initial-memory=262144,--max-memory=262144,--export=__stack_pointer,--export=init,--export=read_snapshot,--export=publish,--export=step experiments/left_right_probe.c -o "/tmp/probe-O$opt.wasm"
+            for i in 1 2 3; do timeout 20s node experiments/left_right_probe.mjs "/tmp/probe-O$opt.wasm"; done
+          done
