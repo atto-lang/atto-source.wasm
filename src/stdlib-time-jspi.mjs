@@ -1,3 +1,5 @@
+import {create_phase_locked_interval} from './phase-locked-interval-host.mjs';
+import {phase_locked_next} from './phase-locked-release.mjs';
 // Explicit, opt-in JSPI timer host boundary for the future std/time guest ABI.
 // NOT wired into the existing no-import guest-worker admission path.
 const MAX_NS=(1n<<63n)-1n, NS_PER_MS=1000000n, TIMER_MAX_MS=2147483647n;
@@ -46,8 +48,16 @@ export function createTimeJspiBoundary({
     if(closed)throw error('TimeHostClosed');
     const started=sample();
     if(delay>MAX_NS-started)throw error('DeadlineOverflow');
+    return waitUntil(started+delay,started);
+  }
+  function sleepUntil(due){
+    if(typeof due!=='bigint'||due<0n||due>MAX_NS)throw error('InvalidDeadline');
+    if(closed)throw error('TimeHostClosed');
+    return waitUntil(due,sample());
+  }
+  function waitUntil(due,started){
+    if(closed)throw error('TimeHostClosed');
     if(live.size>=max_pending)throw error('TimerCapacityExceeded');
-    const due=started+delay;
     let last=started,handle=null,finished=false,armed=null;
     return new Promise((resolve,reject)=>{
       const record={cancel:()=>finish(error('TimeHostClosed'))};
@@ -63,6 +73,7 @@ export function createTimeJspiBoundary({
         if(err)reject(err);else resolve();
       };
       const arm=ms=>{
+        if(finished)return;
         // A physical wake registration owns one fresh callback identity.
         const ticket={};armed=ticket;
         let returned=false;
@@ -74,6 +85,7 @@ export function createTimeJspiBoundary({
             handle=null;
             let now;
             try{now=sample()}catch(e){finish(e);return;}
+            if(finished)return;
             if(now<last){finish(error('ClockWentBackwards'));return;}
             last=now;
             if(now>=due){finish();return;}
@@ -86,7 +98,7 @@ export function createTimeJspiBoundary({
       };
       live.add(record);
       if(closed){finish(error('TimeHostClosed'));return;}
-      arm(delay===0n?0:boundedDelay(delay));
+      arm(due<=started?0:boundedDelay(due-started));
     });
   }
   // WebAssembly.Suspending is mandatory. Do not convert Promise into a
@@ -95,6 +107,10 @@ export function createTimeJspiBoundary({
   return Object.freeze({
     sleep_ns,
     monotonic_now:sample,
+    // Trusted host API; not included in the guest import ABI.
+    phase_locked_interval(period){
+      return create_phase_locked_interval({period,sample,wait_until:sleepUntil,next_release:phase_locked_next,is_open:()=>!closed});
+    },
     get pending(){return live.size;},
     close(){
       if(closed)return false;
