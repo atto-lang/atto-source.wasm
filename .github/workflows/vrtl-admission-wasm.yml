@@ -1,0 +1,69 @@
+# Real, opt-in, compiler-backed Wasm parity lane.
+# Never use host-only npm checks as evidence of Oreslang compilation.
+name: Virtual-device scalar guest (approved Wasm bridge)
+on:
+  pull_request:
+    paths:
+      - 'tests/fixtures/vrtl-admission/**'
+      - '.github/workflows/vrtl-admission-wasm.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  exact-source-native-wasm:
+    # Private compiler provenance stays on an independently approved runner.
+    # Fork PRs cannot execute untrusted code on the privileged runner.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: oreslang-trusted-native
+      labels: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    env:
+      ORESLANG_LLVM_COMPILER: /opt/oreslang-approved/oreslang-llvmc
+      ORESLANG_LLVM_COMPILER_SHA256: ${{ vars.ORESLANG_LLVM_COMPILER_SHA256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source head and Git tree
+        shell: bash
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git diff --quiet
+          git rev-parse 'HEAD^{tree}'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify approved private compiler provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$ORESLANG_LLVM_COMPILER_SHA256"
+          [[ "$ORESLANG_LLVM_COMPILER_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          test -f "$ORESLANG_LLVM_COMPILER"
+          test -x "$ORESLANG_LLVM_COMPILER"
+          test ! -L "$ORESLANG_LLVM_COMPILER"
+          printf '%s  %s\n' "$ORESLANG_LLVM_COMPILER_SHA256" "$ORESLANG_LLVM_COMPILER" | sha256sum --check --status
+          command -v clang
+          command -v node
+      - name: Compile shared Atto fixture and execute Wasm guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object --no-filters tests/fixtures/vrtl-admission/vrtl_admission.atto)" = "87cbbdcabc55fb25ffda29c54519769fd7f0a339"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cp tests/fixtures/vrtl-admission/vrtl_admission.atto "$work/main.atto"
+          printf '\npub fnc main(): int { return vrtl_fixture(); }\n' >> "$work/main.atto"
+          node scripts/compile-ores.mjs --compiler="$ORESLANG_LLVM_COMPILER" --compiler-sha256="$ORESLANG_LLVM_COMPILER_SHA256" --source="$work/main.atto" --output="$work/guest.wasm" > "$work/receipt.json"
+          test -s "$work/guest.wasm"
+          artifact="$(sha256sum "$work/guest.wasm" | cut -d' ' -f1)"
+          source="$(sha256sum "$work/main.atto" | cut -d' ' -f1)"
+          jq -e --arg artifact "$artifact" --arg source "$source" --arg compiler "$ORESLANG_LLVM_COMPILER_SHA256" '.wasmSha256 == $artifact and .sourceSha256 == $source and .compilerSha256 == $compiler' "$work/receipt.json"
+          node scripts/run-guest.mjs --wasm="$work/guest.wasm" --sha256="$artifact" --timeout-ms=2000 > "$work/out.json"
+          jq -e '.resultType == "i64" and .value == "42"' "$work/out.json"
+          echo "VRTL_GUEST_EXECUTED backend=wasm result=42"
