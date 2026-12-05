@@ -1,0 +1,26 @@
+name: Wasm absolute periodic host interval
+on:
+  pull_request:
+    paths: ['src/stdlib-time-jspi.mjs', 'src/phase-locked-interval-host.mjs', 'tests/phase-locked-interval-host.test.mjs', '.github/workflows/phase-locked-interval-host.yml']
+  push:
+    branches: [main]
+    paths: ['src/stdlib-time-jspi.mjs', 'src/phase-locked-interval-host.mjs', 'tests/phase-locked-interval-host.test.mjs', '.github/workflows/phase-locked-interval-host.yml']
+permissions:
+  contents: read
+jobs:
+  interval:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact host adapter and interval tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+          node --test tests/phase-locked-interval-host.test.mjs tests/stdlib-time-jspi.test.mjs tests/phase-locked-release-host.test.mjs
