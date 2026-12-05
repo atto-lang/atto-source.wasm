@@ -34,14 +34,16 @@
 (define-fun sender-owner ((q Int)) Bool (or (= q 0) (= q 1)))
 (define-fun receiver-owner ((q Int)) Bool (or (= q 2) (= q 3)))
 (define-fun live ((q Int)) Bool (distinct q 4))
-(assert (inv p loan))
-(assert (and (<= 0 act) (<= act 6)))
-; Inductive base: initial sender allocation fits, receiver has no new debt.
+; Inductive base uses configuration/initial allocation premises only.
 (push)
-(assert (and (= p 0) (not loan)))
+(assert (and (<= 0 sb) (<= sb sc) (<= sc MAX)
+             (<= 0 rb) (<= rb rc) (<= rc MAX)
+             (<= 1 bytes) (<= bytes MAX) (<= bytes (- sc sb))))
 (assert (not (inv 0 false)))
 (check-sat)
 (pop)
+(assert (inv p loan))
+(assert (and (<= 0 act) (<= act 6)))
 ; Every enabled or denied transition preserves capacity and loan state.
 (push)
 (assert (not (inv next loan2)))
