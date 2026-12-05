@@ -16,7 +16,7 @@ IDS = {"java": 1400792274, "llvm": 1410897874,
        "net": 1419704375, "wasm": 1419858954, "forge": 1419703674}
 CONTRACT = "oreslang-backend-private-ci-security"
 WORKFLOW = Path(".github/workflows/backend-private-ci-contract.yml")
-WORKFLOW_SHA256 = "e93fe9d4c65d3d7afd5550fa63cacc44f33c498ce3d951c5f9eb07d85d50d083"
+WORKFLOW_SHA256 = "c96c0a796b5bc40af7ae9d8fa214fec42adda8b2c3ba348077e6c3a13ca526c9"
 MANIFEST = Path("contracts/private-ci-security.v1.json")
 
 
@@ -32,14 +32,14 @@ EXPECTED_WORKFLOW = {
     "jobs": {"policy-parity": {
         "runs-on": "ubuntu-24.04", "timeout-minutes": 5,
         "steps": [
-            {"name": "Checkout same private repository without credentials",
+            {"name": "Checkout same repository without credentials",
              "uses": CHECKOUT, "with": {"persist-credentials": False}},
             {"name": "Adversarial policy and workflow regression tests",
              "run": "python3 -m unittest discover -s tests -p test_backend_private_ci_contract.py -v"},
             {"name": "Exercise compiler-admission harness controls (mock-only, no native proof)",
              "run": "python3 -m unittest discover -s tests -p test_guest_capability_admission.py -v"},
-            {"name": "Validate immutable repository identity and shared deny-by-default contract",
-             "run": "python3 scripts/check_backend_private_ci_contract.py --backend \"${GITHUB_REPOSITORY##*.}\"\n"},
+            {"name": "Validate public CI identity and unchanged private deny-by-default contract",
+             "run": "python3 scripts/check_backend_private_ci_contract.py --public-provenance --backend \"${GITHUB_REPOSITORY##*.}\"\n"},
         ],
     }},
 }
@@ -250,9 +250,7 @@ def verify_ci_event_identity(backend, event):
     return True
 
 
-def verify(backend):
-    if backend not in IDS:
-        raise ValueError("unknown Oreslang backend")
+def verify_static_contract():
     doc = strict_json_document(MANIFEST)
     if (type(doc) is not dict or type(doc.get("schema_version")) is not int
             or doc.get("schema_version") != 1
@@ -293,6 +291,13 @@ def verify(backend):
         raise ValueError("unknown top-level contract fields")
 
     validate_workflow(WORKFLOW.read_text(encoding="utf-8"))
+    return True
+
+
+def verify(backend):
+    if backend not in IDS:
+        raise ValueError("unknown Oreslang backend")
+    verify_static_contract()
     if os.getenv("GITHUB_ACTIONS") == "true":
         name = "ores-truffle-oreslang/oreslang-source." + backend
         if os.getenv("GITHUB_REPOSITORY") != name:
@@ -313,16 +318,81 @@ def verify(backend):
     return True
 
 
+# Public Atto CI metadata is deliberately distinct from private export authority.
+PUBLIC_IDS = {
+    "java": 1448697198, "llvm": 1448700962, "wasm": 1448701355,
+    "forge": 1448701874, "net": 1448702222, "cranelift": 1448702554,
+    "rs": 1448702852, "js": 1448703338, "hdl": 1448703717,
+}
+
+
+def verify_public(backend):
+    """Validate public event identity only; never authorize source transfer."""
+    if backend not in PUBLIC_IDS:
+        raise ValueError("unknown public Atto backend")
+    verify_static_contract()
+    name = "atto-lang/atto-source." + backend
+    repo_id = PUBLIC_IDS[backend]
+    if (os.getenv("GITHUB_ACTIONS") != "true"
+            or os.getenv("GITHUB_REPOSITORY") != name
+            or os.getenv("GITHUB_REPOSITORY_ID") != str(repo_id)):
+        raise ValueError("untrusted public repository identity")
+    event_path = os.getenv("GITHUB_EVENT_PATH")
+    if not event_path:
+        raise ValueError("public GitHub event identity unavailable")
+    event = strict_json_document(Path(event_path))
+    if type(event) is not dict:
+        raise ValueError("invalid public GitHub event")
+
+    def require_public(repo):
+        if (type(repo) is not dict or repo.get("full_name") != name
+                or type(repo.get("id")) is not int or repo["id"] != repo_id
+                or repo.get("private") is not False):
+            raise ValueError("foreign or unverifiable public repository")
+
+    require_public(event.get("repository"))
+    kind, ref = os.getenv("GITHUB_EVENT_NAME"), os.getenv("GITHUB_REF")
+    if kind == "push":
+        if ref != "refs/heads/main" or event.get("ref") != ref:
+            raise ValueError("public push must target main")
+    elif kind == "workflow_dispatch":
+        if ref != "refs/heads/main" or event.get("ref") not in ("main", ref):
+            raise ValueError("public dispatch must target main")
+    elif kind == "pull_request":
+        pr = event.get("pull_request")
+        if type(pr) is not dict:
+            raise ValueError("public pull request identity unavailable")
+        n = pr.get("number")
+        if (type(n) is not int or n < 1 or type(event.get("number")) is not int
+                or event["number"] != n or ref != "refs/pull/" + str(n) + "/merge"):
+            raise ValueError("public pull request merge ref not bound to event")
+        base, head = pr.get("base"), pr.get("head")
+        if type(base) is not dict or type(head) is not dict or base.get("ref") != "main":
+            raise ValueError("public pull request must target main")
+        require_public(base.get("repo"))
+        require_public(head.get("repo"))
+    else:
+        raise ValueError("unsupported public GitHub event")
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--backend", required=True, choices=sorted(IDS))
+    parser.add_argument("--backend", required=True, choices=sorted(set(IDS) | set(PUBLIC_IDS)))
+    parser.add_argument("--public-provenance", action="store_true")
     args = parser.parse_args()
     try:
-        verify(args.backend)
+        if args.public_provenance:
+            verify_public(args.backend)
+        else:
+            verify(args.backend)
     except (ValueError, OSError, json.JSONDecodeError) as error:
         print("BACKEND_PRIVATE_CI_CONTRACT_FAILED: " + str(error), file=sys.stderr)
         return 1
-    print("BACKEND_PRIVATE_CI_CONTRACT_OK: " + args.backend)
+    if args.public_provenance:
+        print("ATTO_PUBLIC_CI_IDENTITY_OK: " + args.backend + " METADATA_ONLY NO_PRIVATE_EXPORT_AUTHORITY")
+    else:
+        print("BACKEND_PRIVATE_CI_CONTRACT_OK: " + args.backend)
     return 0
 
 
