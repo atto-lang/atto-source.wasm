@@ -90,9 +90,8 @@ test('both host variants match UTF-8 quota and allocation-light admission',async
 });
 
 test('stalled descriptor retains physical credits while independent descriptor drains', {timeout:5000}, async()=>{
- for(const {BufferedStdioHost:Host} of await Promise.all([
-   import('../src/buffered-stdio-host.mjs'), import('../runtime/buffered-stdio-host.mjs')
- ])){
+ for(const [modulePath,witness] of [['../src/buffered-stdio-host.mjs','quiescence'],['../runtime/buffered-stdio-host.mjs','physicallyDrained']]){
+  const {BufferedStdioHost:Host}=await import(modulePath);
   const entered=gate(), release=gate(), output=[];
   const stalled=new Host(async()=>{entered.open();await release.promise;},1,4,1,4);
   const peer=new Host(async value=>{output.push(value);},1,4,1,4);
@@ -105,7 +104,7 @@ test('stalled descriptor retains physical credits while independent descriptor d
    assert.equal(stalled.abort(),true);
    assert.equal((await active.delivered).code,'ABORTED');
    assert.equal((await pending.admitted).code,'ABORTED');
-   let drained=false;stalled.physicallyDrained.then(()=>{drained=true;});
+   let drained=false;stalled[witness].then(()=>{drained=true;});
    for(let i=0;i<32;i++){
     const r=peer.admit('p');
     assert.equal((await r.admitted).ok,true);
@@ -115,7 +114,7 @@ test('stalled descriptor retains physical credits while independent descriptor d
     assert.equal(drained,false);
    }
    assert.equal(output.length,32);
-   release.open();await stalled.physicallyDrained;
+   release.open();await stalled[witness];
    assert.equal(drained,true);
    assert.deepEqual(stalled.accounting,{acceptedRecords:0,acceptedBytes:0,pendingRecords:0,pendingBytes:0});
    assert.equal((await active.delivered).code,'ABORTED');
