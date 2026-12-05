@@ -52,3 +52,61 @@ test('distinct domains can issue the same bits: codec never grants authority', (
   assert.deepEqual(Object.keys(decode_control_ref32_v1(controlLikeBits)).sort(), ['generation','slot_index']);
   // Only trusted runtime issuer/incarnation/type sidecars can authorize access.
 });
+
+test('scoped table rejects equal-bit foreign, cloned and stale tickets', async () => {
+  const {ScopedControlRef32Table:Table} = await import('../src/control-ref32-v1.mjs');
+  const a = new Table(1,2), b = new Table(1,2);
+  const x = a.issue('a'), y = b.issue('b');
+  assert.equal(x.word,y.word);
+  for (const forged of [y,{word:x.word},structuredClone(x),x.word,null,undefined]) {
+    assert.throws(()=>a.resolve(forged), /E_CONTROL_REF32_AUTHORITY/);
+    assert.throws(()=>a.release(forged), /E_CONTROL_REF32_AUTHORITY/);
+  }
+  assert.equal(a.resolve(x),'a');
+  assert.equal(b.resolve(y),'b');
+  a.release(x);
+  const z = a.issue(undefined);
+  assert.notEqual(z.word,x.word);
+  assert.equal(a.resolve(z),undefined);
+  assert.throws(()=>a.release(x), /E_CONTROL_REF32_AUTHORITY/);
+  assert.equal(a.resolve(z),undefined);
+  a.release(z);
+  assert.throws(()=>a.issue('wrapped'), /E_CONTROL_REF32_FULL/);
+  a.retire();
+  assert.throws(()=>a.resolve(z), /E_CONTROL_REF32_RETIRED/);
+  const next = new Table(1,2), fresh = next.issue('next');
+  assert.equal(fresh.word,x.word);
+  assert.throws(()=>next.resolve(x), /E_CONTROL_REF32_AUTHORITY/);
+  assert.equal(next.resolve(fresh),'next');
+});
+test('scoped table preserves independent slots and quarantines only exhausted slots', async () => {
+  const {ScopedControlRef32Table:Table} = await import('../src/control-ref32-v1.mjs');
+  const t = new Table(2,2), x=t.issue(1), y=t.issue(2);
+  assert.throws(()=>t.issue(3), /E_CONTROL_REF32_FULL/);
+  t.release(x);
+  const z=t.issue(3);
+  assert.equal(t.resolve(y),2);
+  assert.equal(t.resolve(z),3);
+  t.release(z);
+  assert.throws(()=>t.issue(4), /E_CONTROL_REF32_FULL/);
+  t.release(y);
+  const w=t.issue(4);
+  assert.equal(t.resolve(w),4);
+  t.retire();
+  t.retire();
+  assert.throws(()=>t.release(w), /E_CONTROL_REF32_RETIRED/);
+});
+test('scoped table uses final generation without wrapping', async () => {
+  const {ScopedControlRef32Table:Table} = await import('../src/control-ref32-v1.mjs');
+  for(const bad of [0,-1,1.5,CONTROL_REF32_SLOT_LIMIT+1]) assert.throws(()=>new Table(bad), /E_CONTROL_REF32_CONFIG/);
+  for(const bad of [0,-1,4096,1.5]) assert.throws(()=>new Table(1,bad), /E_CONTROL_REF32_CONFIG/);
+  const t=new Table(1);
+  for(let gen=1;gen<=4095;gen++){
+    const x=t.issue(gen);
+    assert.equal(decode_control_ref32_v1(x.word).generation,gen);
+    assert.equal(t.resolve(x),gen);
+    t.release(x);
+    assert.throws(()=>t.resolve(x), /E_CONTROL_REF32_AUTHORITY/);
+  }
+  assert.throws(()=>t.issue(0), /E_CONTROL_REF32_FULL/);
+});

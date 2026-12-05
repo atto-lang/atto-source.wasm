@@ -1,0 +1,47 @@
+name: Temporal promotion abstract proof and host refinement
+on:
+  pull_request:
+    paths:
+      - 'src/temporal-control-ref32-v1.mjs'
+      - 'src/control-ref32-v1.mjs'
+      - 'tests/temporal-promotion-refinement.test.mjs'
+      - 'verification/formal/temporal-promotion-v1.smt2'
+      - '.github/workflows/temporal-promotion-refinement.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/temporal-control-ref32-v1.mjs'
+      - 'src/control-ref32-v1.mjs'
+      - 'tests/temporal-promotion-refinement.test.mjs'
+      - 'verification/formal/temporal-promotion-v1.smt2'
+      - '.github/workflows/temporal-promotion-refinement.yml'
+permissions:
+  contents: read
+jobs:
+  refinement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Execute exact-source model and host refinement
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          actual="$(z3 -T:30 verification/formal/temporal-promotion-v1.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          printf '%s\n' "$actual"
+          node --test tests/temporal-promotion-refinement.test.mjs
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
