@@ -9,6 +9,9 @@ on:
       - 'contracts/replay_stream_v1/ReplayAppendTransaction.smt2'
       - 'contracts/replay_stream_v1/ReplayBoundedCommit.smt2'
       - 'tests/test_replay_bounded_commit_reference.py'
+      - 'contracts/replay_stream_v1/expected-receipts.txt'
+      - 'scripts/replay-guest-receipts.mjs'
+      - 'tests/replay-guest-receipts.test.mjs'
       - '.github/workflows/replay-window-transitions.yml'
   push:
     branches: [main]
@@ -20,6 +23,9 @@ on:
       - 'contracts/replay_stream_v1/ReplayAppendTransaction.smt2'
       - 'contracts/replay_stream_v1/ReplayBoundedCommit.smt2'
       - 'tests/test_replay_bounded_commit_reference.py'
+      - 'contracts/replay_stream_v1/expected-receipts.txt'
+      - 'scripts/replay-guest-receipts.mjs'
+      - 'tests/replay-guest-receipts.test.mjs'
       - '.github/workflows/replay-window-transitions.yml'
 permissions:
   contents: read
@@ -69,5 +75,6 @@ jobs:
           test "$(git hash-object tests/test_replay_bounded_commit_reference.py)" = b4e9a9f9d3236679158bff1fb35f8a523df6f620
           python3 tests/test_replay_bounded_commit_reference.py -v
           echo 'REPLAY_BOUNDED_COMMIT_REFERENCE_PASS unsat=7 sat=5 guest_executed=0'
+          node --test tests/replay-guest-receipts.test.mjs
           git diff --exit-code HEAD
           echo 'REPLAY_WINDOW_TRANSITIONS_ABSTRACT_PASS unsat=9 sat=4 guest_executed=0'
