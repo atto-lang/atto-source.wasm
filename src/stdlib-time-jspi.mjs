@@ -48,12 +48,13 @@ export function createTimeJspiBoundary({
     if(delay>MAX_NS-started)throw error('DeadlineOverflow');
     if(live.size>=max_pending)throw error('TimerCapacityExceeded');
     const due=started+delay;
-    let last=started,handle=null,finished=false;
+    let last=started,handle=null,finished=false,armed=null;
     return new Promise((resolve,reject)=>{
       const record={cancel:()=>finish(error('TimeHostClosed'))};
       const finish=err=>{
         if(finished)return;
         finished=true;
+        armed=null;
         if(handle!==null){
           const h=handle;handle=null;
           try{unregister(h)}catch(e){err??=e}
@@ -62,12 +63,15 @@ export function createTimeJspiBoundary({
         if(err)reject(err);else resolve();
       };
       const arm=ms=>{
+        // A physical wake registration owns one fresh callback identity.
+        const ticket={};armed=ticket;
         let returned=false;
         try {
           const h=register(()=>{
+            if(finished||armed!==ticket)return;
             if(!returned){finish(error('SynchronousTimerCallback'));return;}
+            armed=null;
             handle=null;
-            if(finished)return;
             let now;
             try{now=sample()}catch(e){finish(e);return;}
             if(now<last){finish(error('ClockWentBackwards'));return;}
