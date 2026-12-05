@@ -1,0 +1,58 @@
+name: Fixed backing staged admission
+on:
+  pull_request:
+    paths: ['src/multi-pool*','tests/multi-pool-backing-reentry-v1.mjs','formal/StagedBankAdmission.smt2','.github/workflows/fixed-backing-reentry.yml']
+  push:
+    branches: [main]
+    paths: ['src/multi-pool*','tests/multi-pool-backing-reentry-v1.mjs','formal/StagedBankAdmission.smt2','.github/workflows/fixed-backing-reentry.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reentry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source reentrant histories and formal guard controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/multi-pool-scoped-backing-v1.mjs)" = 2567fecb816b109478d592fd42766fd67f017cb4
+          test "$(git hash-object src/multi-pool-reservation-ledger-v1.mjs)" = fc9709b260575562d2cc9aa76faaa6a2ce977043
+          test "$(git hash-object tests/multi-pool-backing-reentry-v1.mjs)" = 3be2fb7d59cfa3ae0d069a41bc8748c7c0715f26
+          test "$(git hash-object formal/StagedBankAdmission.smt2)" = 912e6385400dfc8cf11dc20f5eaf96c650ea7df1
+          node tests/multi-pool-backing-reentry-v1.mjs | tee "$RUNNER_TEMP/reentry"
+          grep -Fx 'BANK_REENTRY_PASS mode=array-buffer cases=256' "$RUNNER_TEMP/reentry"
+          grep -Fx 'BANK_REENTRY_PASS mode=linear-memory cases=256' "$RUNNER_TEMP/reentry"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          node --input-type=module - <<'JS'
+          import fs from 'node:fs';import assert from 'node:assert/strict';import {execFileSync,spawnSync} from 'node:child_process';
+          import {join} from 'node:path';import {tmpdir} from 'node:os';
+          const s=fs.readFileSync('formal/StagedBankAdmission.smt2','utf8'),solve=x=>execFileSync('z3',['-in'],{input:x,encoding:'utf8',timeout:60000}).trim().split(/\r?\n/);
+          assert.deepEqual(solve(s),[...Array(7).fill('unsat'),...Array(4).fill('sat')]);
+          const admit=s.split('\n').find(x=>x.startsWith('(define-fun admit '));
+          for(const [a,b,q] of [['(not closed)','(not was_closed)',2],['(< m slots)','(< n slots)',5],['(<= (+ v0 a) cap0)','(<= (+ u0 a) cap0)',1],['and staged selected','and selected',3],['and staged selected','and staged',7]]){
+            assert(admit.includes(a));const r=solve(s.replace(admit,admit.replace(a,b)));assert.equal(r[q-1],'sat');console.log('PROOF_MUTANT_DETECTED',q);
+          }
+          const root=fs.mkdtempSync(join(tmpdir(),'bank-reentry-'));
+          try{
+            fs.mkdirSync(join(root,'src'));fs.mkdirSync(join(root,'tests'));
+            fs.copyFileSync('tests/multi-pool-backing-reentry-v1.mjs',join(root,'tests/multi-pool-backing-reentry-v1.mjs'));
+            fs.copyFileSync('src/multi-pool-reservation-ledger-v1.mjs',join(root,'src/multi-pool-reservation-ledger-v1.mjs'));
+            const p=join(root,'src/multi-pool-scoped-backing-v1.mjs'),src=fs.readFileSync('src/multi-pool-scoped-backing-v1.mjs','utf8');
+            const stage='   const staged=new NativeArray(pools);',close='   if(closed)return null;\n',slot='   let s=0;while(s<slots&&active[s]!==null)s++;\n   if(s===slots)return null;\n';
+            for(const [name,mutant] of [['early-closed-check',src.replace(close,'').replace(stage,close+stage)],['early-slot-selection',src.replace(slot,'').replace(stage,slot+stage)],['missing-scrub',src.replace('fill(bytes,0,base,base+lengths[i]);','void base;')]]){
+              assert.notEqual(mutant,src);fs.writeFileSync(p,mutant);
+              const r=spawnSync(process.execPath,[join(root,'tests/multi-pool-backing-reentry-v1.mjs')],{encoding:'utf8',timeout:15000});
+              assert.equal(r.status,1);assert.match(r.stderr,/AssertionError/);assert.doesNotMatch(r.stderr,/SyntaxError|ERR_MODULE_NOT_FOUND/);console.log('REENTRY_MUTANT_DETECTED',name);
+            }
+          }finally{fs.rmSync(root,{recursive:true,force:true});}
+          console.log('STAGED_BANK_PASS unsat=7 sat=4 formal_mutants=5 source_mutants=3');
+          JS
