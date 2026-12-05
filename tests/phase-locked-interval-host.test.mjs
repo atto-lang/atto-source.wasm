@@ -36,3 +36,21 @@ test('invalid period, absolute overflow and between-pull clock regression fail c
  await assert.rejects(j.next(),/ClockWentBackwards/);
  assert.equal(j.last_index,1n);assert.equal(k.pending.size,0);
 });
+
+test('clock regression between physical wake and periodic publication fails closed',async()=>{
+ const h=harness(5n),i=h.host.phase_locked_interval(10n);
+ const p=i.next();
+ h.fire(45n);h.set(35n);
+ await assert.rejects(p,/ClockWentBackwards/);
+ assert.equal(i.last_index,0n);
+ assert.equal(h.host.pending,0);
+ const next=i.next();await assert.rejects(next,/ClockWentBackwards/);
+ h.set(45n);const retry=i.next();h.fire(45n);
+ assert.deepEqual(await retry,{index:4n,skipped:3n,release_ns:45n});
+});
+test('cancellation after physical receipt but before publication wins',async()=>{
+ const h=harness(),i=h.host.phase_locked_interval(10n);
+ const p=i.next();h.fire(20n);h.host.close();
+ await assert.rejects(p,/IntervalClosed/);
+ assert.equal(i.last_index,0n);assert.equal(h.host.pending,0);
+});

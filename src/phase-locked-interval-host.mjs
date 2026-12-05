@@ -29,11 +29,15 @@ export function create_phase_locked_interval({period,signal,sample,wait_until,ne
       if(busy)throw Error('IntervalBusy');
       check_open();busy=true;
       try {
-        const initial=plan(elapsed());
+        const started=elapsed();
+        const initial=plan(started);
         const deadline=epoch+initial.index*period;
         check_open();
-        await wait_until(deadline);
+        const receipt=await wait_until(deadline,epoch+started);
         check_open();
+        if(typeof receipt!=='bigint'||receipt<deadline||receipt<observed||receipt>MAX)
+          throw Error('InvalidIntervalReceipt');
+        observed=receipt;
         const now=elapsed();
         check_open();
         if(epoch+now<deadline)throw Error('EarlyIntervalReceipt');

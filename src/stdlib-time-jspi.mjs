@@ -50,18 +50,20 @@ export function createTimeJspiBoundary({
     if(delay>MAX_NS-started)throw error('DeadlineOverflow');
     return waitUntil(started+delay,started);
   }
-  function sleepUntil(due){
+  function sleepUntil(due,minimum){
     if(typeof due!=='bigint'||due<0n||due>MAX_NS)throw error('InvalidDeadline');
     if(closed)throw error('TimeHostClosed');
-    return waitUntil(due,sample());
+    const started=sample();
+    if(started<minimum)throw error('ClockWentBackwards');
+    return waitUntil(due,started,true);
   }
-  function waitUntil(due,started){
+  function waitUntil(due,started,withReceipt=false){
     if(closed)throw error('TimeHostClosed');
     if(live.size>=max_pending)throw error('TimerCapacityExceeded');
     let last=started,handle=null,finished=false,armed=null;
     return new Promise((resolve,reject)=>{
       const record={cancel:()=>finish(error('TimeHostClosed'))};
-      const finish=err=>{
+      const finish=(err,receipt)=>{
         if(finished)return;
         finished=true;
         armed=null;
@@ -70,7 +72,7 @@ export function createTimeJspiBoundary({
           try{unregister(h)}catch(e){err??=e}
         }
         live.delete(record);
-        if(err)reject(err);else resolve();
+        if(err)reject(err);else resolve(withReceipt?receipt:undefined);
       };
       const arm=ms=>{
         if(finished)return;
@@ -88,7 +90,7 @@ export function createTimeJspiBoundary({
             if(finished)return;
             if(now<last){finish(error('ClockWentBackwards'));return;}
             last=now;
-            if(now>=due){finish();return;}
+            if(now>=due){finish(undefined,now);return;}
             arm(boundedDelay(due-now));
           },ms);
           returned=true;
