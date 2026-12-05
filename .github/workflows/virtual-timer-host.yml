@@ -1,0 +1,26 @@
+name: Virtual timer host (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['src/virtual-timer-host.mjs', 'tests/virtual-timer-host.test.mjs', '.github/workflows/virtual-timer-host.yml']
+  push:
+    branches: [main]
+    paths: ['src/virtual-timer-host.mjs', 'tests/virtual-timer-host.test.mjs', '.github/workflows/virtual-timer-host.yml']
+permissions:
+  contents: read
+jobs:
+  virtual-clock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact host virtual-clock tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+          node --test tests/virtual-timer-host.test.mjs tests/phase-locked-interval-host.test.mjs
