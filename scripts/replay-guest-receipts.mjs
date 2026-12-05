@@ -13,7 +13,7 @@ assert.equal(lines.at(-2), 'REPLAY-CONTRACT-DONE');
 assert.ok(lines.slice(0,80).every(line => /^REPLAY-PASS\|[a-z0-9-]+$/.test(line)));
 assert.equal(new Set(lines.slice(0,80)).size, 80);
 assert.equal(blob(fixture), 'c38dde38a38d061f31b1455568e9162d5703022b');
-const sourceLabels = [...fixture.toString('utf8').matchAll(/,\s*"([a-z0-9-]+)"\);/g)].map(x => 'REPLAY-PASS|'+x);
+const sourceLabels = [...fixture.toString('utf8').matchAll(/,\s*"([a-z0-9-]+)"\);/g)].map(x => 'REPLAY-PASS|'+x[1]);
 assert.deepEqual(sourceLabels, lines.slice(0,80));
 
 // Accept only an explicitly captured child-process result. No output parsing
