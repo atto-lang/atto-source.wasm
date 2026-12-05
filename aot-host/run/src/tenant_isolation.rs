@@ -828,14 +828,29 @@ impl TenantRegistry {
         let (rb, mut wb) = UnixStream::pair()?;
         self.start_socket_read(&a, 1, ra)?;
         self.start_socket_read(&b, 1, rb)?;
+        // A running tenant is not drained by definition: its durable ledger
+        // still accepts work. Verify rejection preserves the open ledger and
+        // acquires neither a pending worker nor an external receipt.
+        let before = self.checked_mut(&c)?.durable.snapshot();
+        assert!(before.accepting);
         let (rc, _wc) = UnixStream::pair()?;
         assert!(self.start_socket_read(&c, 1, rc).is_err());
-        assert!(self.checked_mut(&c)?.ownership_drained());
+        {
+            let denied = self.checked_mut(&c)?;
+            assert!(denied.pending_read.is_none());
+            assert!(denied.completions.is_empty());
+            assert_eq!(denied.durable.snapshot(), before);
+        }
         self.request_socket_cancel(&a)?;
         // No join yet, even after logical cancellation.
         let (rc, _wc) = UnixStream::pair()?;
         assert!(self.start_socket_read(&c, 1, rc).is_err());
-        assert!(self.checked_mut(&c)?.ownership_drained());
+        {
+            let denied = self.checked_mut(&c)?;
+            assert!(denied.pending_read.is_none());
+            assert!(denied.completions.is_empty());
+            assert_eq!(denied.durable.snapshot(), before);
+        }
         self.begin_shutdown(&a)?;
         assert!(self.destroy(&a).is_err());
         let deadline = Instant::now() + Duration::from_secs(5);
