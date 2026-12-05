@@ -7,6 +7,8 @@ on:
       - 'contracts/replay_stream_v1/ReplayIndexDomain.smt2'
       - 'contracts/replay_stream_v1/ReplayStorageExtent.smt2'
       - 'contracts/replay_stream_v1/ReplayAppendTransaction.smt2'
+      - 'contracts/replay_stream_v1/ReplayBoundedCommit.smt2'
+      - 'tests/test_replay_bounded_commit_reference.py'
       - '.github/workflows/replay-window-transitions.yml'
   push:
     branches: [main]
@@ -16,6 +18,8 @@ on:
       - 'contracts/replay_stream_v1/ReplayIndexDomain.smt2'
       - 'contracts/replay_stream_v1/ReplayStorageExtent.smt2'
       - 'contracts/replay_stream_v1/ReplayAppendTransaction.smt2'
+      - 'contracts/replay_stream_v1/ReplayBoundedCommit.smt2'
+      - 'tests/test_replay_bounded_commit_reference.py'
       - '.github/workflows/replay-window-transitions.yml'
 permissions:
   contents: read
@@ -58,5 +62,12 @@ jobs:
           test "$transaction_actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
           printf '%s\n' "$transaction_actual"
           echo 'REPLAY_APPEND_TRANSACTION_ABSTRACT_PASS unsat=6 sat=4 guest_executed=0'
+          test "$(git hash-object contracts/replay_stream_v1/ReplayBoundedCommit.smt2)" = ee7d27d5e10bc6aa9e61c4eb68fd5c451d90ebaa
+          bounded_actual="$(z3 -T:30 contracts/replay_stream_v1/ReplayBoundedCommit.smt2)"
+          test "$bounded_actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat)"
+          printf '%s\n' "$bounded_actual"
+          test "$(git hash-object tests/test_replay_bounded_commit_reference.py)" = b4e9a9f9d3236679158bff1fb35f8a523df6f620
+          python3 tests/test_replay_bounded_commit_reference.py -v
+          echo 'REPLAY_BOUNDED_COMMIT_REFERENCE_PASS unsat=7 sat=5 guest_executed=0'
           git diff --exit-code HEAD
           echo 'REPLAY_WINDOW_TRANSITIONS_ABSTRACT_PASS unsat=9 sat=4 guest_executed=0'
