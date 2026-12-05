@@ -1,0 +1,38 @@
+name: Actual native AOT release denial matrix
+on:
+  pull_request:
+    paths: ['aot-host/**', 'ci/native-aot/**', '.github/workflows/native-aot-release-denial.yml']
+  push:
+    branches: [main]
+    paths: ['aot-host/**', 'ci/native-aot/**', '.github/workflows/native-aot-release-denial.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source and actual release policy regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node ci/native-aot/verify-provenance.mjs
+          rustup toolchain install 1.96.0 --profile minimal
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld
+          timeout 3000s bash ci/native-aot/verify-release-denial.sh | tee "$RUNNER_TEMP/release-denial.log"
+          for line in 'AOT_DENIAL_PASS default_debug' 'AOT_DEV_POSITIVE_PASS result=42' 'AOT_DENIAL_PASS ordinary_release' 'AOT_DENIAL_PASS forced_release_assertions_and_feature' 'AOT_RELEASE_DENIAL_MATRIX_PASS'; do
+            test "$(grep -Fxc "$line" "$RUNNER_TEMP/release-denial.log")" = 1
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
