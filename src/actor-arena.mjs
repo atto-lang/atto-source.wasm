@@ -1,4 +1,5 @@
 import {copyPrivateBytes, copyPrivateBytesInto, refreshPrivateMemoryView} from "./actor-frame-bytes.mjs";
+import {createMultiPoolReservationLedger} from "./multi-pool-reservation-ledger-v1.mjs";
 
 // Host-only experimental actor-owned region. NOT attached to a guest module.
 // Every SHARED actor retains a private arena; ActorRef never grants heap access.
@@ -60,6 +61,39 @@ const ownedBytes = memory => new trustedBytes(trustedApply(trustedMemoryBuffer, 
 const scrub = (bytes, start = 0, end = trustedApply(nativeByteLength, bytes, [])) =>
   trustedApply(trustedFill, bytes, [0, start, end]);
 
+// Opt-in trusted host budget for logical ownership of fixed Wasm pages.
+// Pool 0: main backing pages; pool 1: stack backing pages. These charges
+// are NOT physical allocator/RSS receipts: WebAssembly.Memory is GC-managed.
+// A budget can be shared by actors in one event-loop domain. Only factory
+// objects are accepted; reserve/refund authority is private to this module.
+const backingBudgets = new trustedWeakMap();
+export function createActorBackingBudget(rootPages, stackPages, slots = 64) {
+  const ledger = createMultiPoolReservationLedger([rootPages, stackPages], slots);
+  const budget = trustedFreeze({snapshot: () => ledger.snapshot()});
+  trustedApply(trustedWeakMapSet, backingBudgets, [budget, ledger]);
+  return budget;
+}
+function refundBacking(ledger, receipt) {
+  if (receipt !== null && !ledger.acknowledgeReclaim(receipt))
+    throw new Error("actor backing budget acknowledgement failed");
+}
+function allocateBacking(ledger, pages, stack) {
+  const receipt = ledger === null ? null : ledger.reserve(
+    stack ? [null, trustedBigInt(pages)] : [trustedBigInt(pages), null]);
+  if (ledger !== null && receipt === null) throw new RangeError("actor backing budget exhausted");
+  let memory = null;
+  try {
+    memory = new trustedWasmMemory({initial: pages, maximum: pages});
+    return {memory, byteView: ownedBytes(memory), backingReceipt: receipt};
+  } catch (error) {
+    // If scrubbing itself fails, retain the debit rather than report a refund.
+    if (memory !== null) scrub(ownedBytes(memory));
+    memory = null;
+    refundBacking(ledger, receipt);
+    throw error;
+  }
+}
+
 // Host-only Option shape; not a guest Option<T> object or a borrowed view.
 const NO_RANGE = Object.freeze({kind: "None"});
 function strictIndex(value, label) {
@@ -71,6 +105,8 @@ function strictIndex(value, label) {
 
 export class ActorArena {
   #memory;
+  #backingLedger = null;
+  #backingReceipt = null;
   #byteView = null;
   #actor;
   #incarnation;
@@ -95,18 +131,22 @@ export class ActorArena {
   #freePersistent = privateList();
   #closed = false;
 
-  constructor({actorId, incarnation, kind = "shared"} = {}) {
+  constructor({actorId, incarnation, kind = "shared", backingBudget = null} = {}) {
     if (!trustedSafeInteger(actorId) || actorId <= 0 ||
         !trustedSafeInteger(incarnation) || incarnation <= 0 ||
         !trustedApply(trustedSetHas, kinds, [kind])) throw new TypeError("invalid actor arena owner");
+    if (backingBudget !== null) {
+      this.#backingLedger = trustedApply(trustedWeakMapGet, backingBudgets, [backingBudget]);
+      if (this.#backingLedger === undefined) throw new TypeError("invalid actor backing budget");
+    }
     this.#actor = actorId;
     this.#incarnation = incarnation;
     // Fixed, bounded linear memory; one 64-KiB persistent and one scratch page.
     // Never exported to guest code. JS GC still controls physical release.
-    this.#memory = new trustedWasmMemory({initial: 2, maximum: 2});
-    // One wrapper for the normal fixed-size fast path. Even memory.grow(0)
-    // can detach the old ArrayBuffer, so every access must verify its backing.
-    this.#byteView = ownedBytes(this.#memory);
+    const backing = allocateBacking(this.#backingLedger, 2, false);
+    this.#memory = backing.memory;
+    this.#byteView = backing.byteView;
+    this.#backingReceipt = backing.backingReceipt;
   }
 
   get actorId() { return this.#actor; }
@@ -201,12 +241,16 @@ export class ActorArena {
       this.#byteView = null;
       this.#memory = null;
     }
+    refundBacking(this.#backingLedger, this.#backingReceipt);
+    this.#backingReceipt = null;
     trustedApply(trustedMapForEach, this.#stackExecutions, [stack => {
       if (stack.memory !== null) {
         scrub(this.#stackBytes(stack));
         stack.memory = null;
         stack.byteView = null;
       }
+      refundBacking(this.#backingLedger, stack.backingReceipt);
+      stack.backingReceipt = null;
     }]);
     trustedApply(trustedMapClear, this.#stackExecutions, []);
     this.#stackFrames = new trustedWeakMap();
@@ -286,9 +330,19 @@ export class ActorArena {
       append(segment);
     }
     if (!inserted) append(entry);
+    // A coalesced free suffix touching the high-water mark is contiguous
+    // with the unused page tail. Reclaim it during planning, not before
+    // scrubbing and invalidating the dropped handle.
+    let nextTop = this.#persistentTop;
+    const last = planned[planned.length - 1];
+    if (last.offset + last.length === nextTop) {
+      nextTop = last.offset;
+      trustedApply(trustedArrayPop, planned, []);
+    }
     scrub(this.#bytes(), entry.offset, entry.offset + entry.length);
     trustedApply(trustedWeakMapDelete, this.#handles, [handle]);
     --this.#persistentCount;
+    this.#persistentTop = nextTop;
     this.#freePersistent = planned;
   }
 
@@ -410,12 +464,19 @@ export class ActorArena {
     if (trustedApply(trustedMapSize, this.#stackExecutions, []) >= MAX_STACK_EXECUTIONS) {
       throw new RangeError("actor stack execution quota exhausted");
     }
-    const memory = new trustedWasmMemory({initial: 1, maximum: 1});
     const execution = trustedFreeze({});
-    trustedApply(trustedMapSet, this.#stackExecutions, [execution, {
-      memory, byteView: refreshPrivateMemoryView(memory),
-      top: 0, frames: privateList(), suspension: null, suspendedTurn: null
-    }]);
+    const frames = privateList();
+    const stack = allocateBacking(this.#backingLedger, 1, true);
+    stack.top = 0; stack.frames = frames; stack.suspension = null; stack.suspendedTurn = null;
+    try {
+      trustedApply(trustedMapSet, this.#stackExecutions, [execution, stack]);
+    } catch (error) {
+      scrub(stack.byteView);
+      stack.memory = null; stack.byteView = null;
+      refundBacking(this.#backingLedger, stack.backingReceipt);
+      stack.backingReceipt = null;
+      throw error;
+    }
     this.#activeStack = execution;
     return execution;
   }
@@ -534,6 +595,8 @@ export class ActorArena {
     if (stack.suspension !== null) trustedApply(trustedWeakMapDelete, this.#stackResumeTickets, [stack.suspension]);
     stack.memory = null;
     stack.byteView = null;
+    refundBacking(this.#backingLedger, stack.backingReceipt);
+    stack.backingReceipt = null;
     stack.suspension = null;
     stack.suspendedTurn = null;
     trustedApply(trustedMapDelete, this.#stackExecutions, [execution]);

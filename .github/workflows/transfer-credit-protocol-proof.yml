@@ -1,0 +1,32 @@
+name: Transfer credit protocol proof
+on:
+  pull_request:
+    paths: ['formal/TransferCreditProtocol.smt2', '.github/workflows/transfer-credit-protocol-proof.yml']
+  push:
+    branches: [main]
+    paths: ['formal/TransferCreditProtocol.smt2', '.github/workflows/transfer-credit-protocol-proof.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Prove capacity and ownership transitions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 30 z3 formal/TransferCreditProtocol.smt2 > "$RUNNER_TEMP/proof.out"
+          cat "$RUNNER_TEMP/proof.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat | diff - "$RUNNER_TEMP/proof.out"
+          git diff --exit-code HEAD --

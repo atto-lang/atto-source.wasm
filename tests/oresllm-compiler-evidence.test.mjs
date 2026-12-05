@@ -1,7 +1,7 @@
 // HOST-ONLY diagnostic classifier controls, not native Wasm guest execution.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assertPinnedCompilerSha256,semanticCompilerRejection} from '../src/oresllm-compiler-evidence.mjs';
+import {assertPinnedCompilerSha256,semanticCompilerRejection,exactScalarTypeRejection} from '../src/oresllm-compiler-evidence.mjs';
 const good='a'.repeat(64);
 test('canonical 64-char lowercase compiler binary pin accepted',()=>{
  assert.equal(assertPinnedCompilerSha256(good),good);
@@ -77,4 +77,42 @@ test('escaped legacy line boundaries and real newlines deny infrastructure failu
    for(const failure of ['spawn EACCES','out of memory','exit 124'])
      assert.equal(semanticCompilerRejection(new Error('command failed (/tmp/compiler-exact): invalid token'+separator+failure)),false);
  }
+});
+
+test('typed scalar rejection requires real compiler process evidence and exact staged diagnostic',()=>{
+ const line='oreslang-llvmc: arithmetic requires int, got bool at byte 34';
+ const observed=line+' [file: source.atto]\n';
+ const make=(diagnostic,fields={})=>Object.assign(
+   new Error('command failed (/tmp/isolated/compiler-exact): '+diagnostic),
+   {status:1,signal:null,stdout:'',stderr:diagnostic,...fields});
+ for(const diagnostic of [line,observed,line+' [file: source.ores]\r\n',
+   observed.replace('bool','string')]) {
+   assert.equal(semanticCompilerRejection(make(diagnostic)),true,diagnostic);
+ }
+ for(const fields of [
+   {status:0},{status:2},{status:124},{status:undefined},{signal:'SIGKILL'},
+   {code:'EACCES'},{stdout:'partial LLVM IR'},{stdout:undefined},
+   {stderr:undefined},{stderr:line},{stderr:observed+'other line'}
+ ]) assert.equal(semanticCompilerRejection(make(observed,fields)),false,JSON.stringify(fields));
+ for(const diagnostic of [
+   observed.replace('source.atto','other.atto'), observed.replace('source.atto','../source.atto'),
+   observed.replace('source.atto','source.cpp'), observed.replace('bool','float'),
+   observed.replace('34','-1'), observed.replace('oreslang-llvmc: ',''),
+   observed+'spawn EACCES',observed+'out of memory',observed+'other failure'
+ ]) assert.equal(semanticCompilerRejection(make(diagnostic)),false,diagnostic);
+ assert.equal(semanticCompilerRejection(new Error('command failed (/tmp/compiler-exact): '+observed)),false);
+ assert.equal(semanticCompilerRejection(Object.assign(new Error('command failed (clang): '+observed),{status:1,signal:null,stdout:'',stderr:observed})),false);
+});
+
+test('independent staged Boolean diagnostic requires matching process evidence',()=>{
+ const stderr='oreslang-llvmc: arithmetic requires int, got bool at byte 34 [file: source.atto]\n';
+ const front={status:1,signal:null,stdout:'',stderr};
+ const bridge={...front,message:'command failed (/tmp/compiler-exact): '+stderr};
+ assert.equal(exactScalarTypeRejection(bridge,front),true);
+ for(const delta of [{status:0},{status:124},{signal:'SIGKILL'},{code:'EACCES'},{cause:new Error('spawn')},{stdout:'partial IR'},{stderr:stderr+'extra'},{message:bridge.message+'extra'},{message:'command failed (clang): '+stderr}])
+   assert.equal(exactScalarTypeRejection({...bridge,...delta},front),false);
+ for(const delta of [{status:124},{signal:'SIGTERM'},{error:new Error('timeout')},{stdout:'partial IR'},{stderr:stderr.replace('34','35')},{stderr:stderr.replace('source.atto','main.atto')}])
+   assert.equal(exactScalarTypeRejection(bridge,{...front,...delta}),false);
+ for(const bad of [stderr.replace('bool','string'),stderr.replace('34','-1'),stderr.replace('source.atto','../source.atto'),stderr+'extra',stderr.replace(' [file: source.atto]','')])
+   assert.equal(exactScalarTypeRejection({...bridge,stderr:bad,message:'command failed (/tmp/compiler-exact): '+bad},{...front,stderr:bad}),false);
 });
