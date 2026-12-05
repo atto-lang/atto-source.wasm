@@ -1,0 +1,13 @@
+# atto-migration-phase-plan-v1; proposed instrumentation only
+# No command binding or execution evidence; all rows not_executed.
+mode	phase	boundary	status
+wasm-node	validate	guest_host	not_executed
+wasm-node	instantiate	guest_host	not_executed
+wasm-node	worker_start	guest_host	not_executed
+wasm-node	first_message	guest_host	not_executed
+wasm-node	steady_state	guest_host	not_executed
+wasm-browser	validate	guest_host	not_executed
+wasm-browser	instantiate	guest_host	not_executed
+wasm-browser	worker_start	guest_host	not_executed
+wasm-browser	first_message	guest_host	not_executed
+wasm-browser	steady_state	guest_host	not_executed
