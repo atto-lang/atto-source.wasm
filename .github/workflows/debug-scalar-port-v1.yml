@@ -3,12 +3,16 @@ on:
   push:
     paths:
       - 'src/debug-scalar-port-v1.node.mjs'
+      - 'src/debug-import-signature-v1.mjs'
+      - 'tests/debug-import-signature-v1.test.mjs'
       - 'tests/debug*scalar*port*v1*'
       - 'tests/run_debug_scalar_port_v1.sh'
       - '.github/workflows/debug-scalar-port-v1.yml'
   pull_request:
     paths:
       - 'src/debug-scalar-port-v1.node.mjs'
+      - 'src/debug-import-signature-v1.mjs'
+      - 'tests/debug-import-signature-v1.test.mjs'
       - 'tests/debug*scalar*port*v1*'
       - 'tests/run_debug_scalar_port_v1.sh'
       - '.github/workflows/debug-scalar-port-v1.yml'
@@ -30,5 +34,7 @@ jobs:
           clang --version
           wasm-ld --version
           node --version
+      - name: Execute ABI and start-section admission regressions
+        run: node --test tests/debug-import-signature-v1.test.mjs
       - name: Execute real wasm32 O0 and O2 boundary tests
         run: bash tests/run_debug_scalar_port_v1.sh
