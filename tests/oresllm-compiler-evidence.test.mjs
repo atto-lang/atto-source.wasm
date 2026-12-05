@@ -98,3 +98,23 @@ test('exact scalar type denial requires independent identical process evidence',
    assert.equal(exactScalarTypeRejection({...bridge,stderr:bad,message:'command failed (/tmp/compiler-exact): '+bad},{...front,stderr:bad}),false);
  }
 });
+
+test('staged scalar denial permits only the known source basename mapping',()=>{
+ const base='oreslang-llvmc: arithmetic requires int, got bool at byte 34';
+ const direct=base+' [file: main.atto]\n';
+ const staged=base+' [file: source.atto]\n';
+ const front={status:1,signal:null,stdout:'',stderr:direct};
+ const bridge={status:1,signal:null,stdout:'',stderr:staged,message:'command failed (/tmp/compiler-exact): '+staged};
+ assert.equal(exactScalarTypeRejection(bridge,front),true);
+ const withStderr=(stderr)=>({...bridge,stderr,message:'command failed (/tmp/compiler-exact): '+stderr});
+ for(const bad of [
+   staged.replace('34','35'),staged.replace('bool','string'),
+   staged.replace('source.atto','main.atto'),staged.replace('source.atto','other.atto'),
+   staged.replace('source.atto','/tmp/source.atto'),base+'\n',
+   staged+'\n',staged+'unexpected token\n',staged.replace('\n','\r\n')
+ ]) assert.equal(exactScalarTypeRejection(withStderr(bad),front),false);
+ for(const bad of [direct.replace('main.atto','source.atto'),direct.replace('main.atto','other.atto'),
+   base+'\n',direct+'\n']) assert.equal(exactScalarTypeRejection(bridge,{...front,stderr:bad}),false);
+ assert.equal(exactScalarTypeRejection({...bridge,message:'command failed (/tmp/compiler-exact): '+direct},front),false);
+ assert.equal(exactScalarTypeRejection(bridge,{...front,signal:undefined}),false);
+});

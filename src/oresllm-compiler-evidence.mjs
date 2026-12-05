@@ -31,15 +31,21 @@ export function semanticCompilerRejection(error) {
 // with the bridge's flags. Do not accept a diagnostic substring, nonzero exit
 // alone, host preflight, partial IR, signal, or unrelated executable failure.
 export function exactScalarTypeRejection(error, frontend) {
-  if (!error || !frontend || frontend.error || frontend.signal ||
+  if (!error || !frontend || frontend.error || frontend.signal !== null ||
       frontend.status !== 1 || typeof frontend.stdout !== 'string' ||
       frontend.stdout.trim() !== '' || typeof frontend.stderr !== 'string' ||
       error.status !== 1 || error.signal !== null || error.code !== undefined ||
       error.cause !== undefined || typeof error.stdout !== 'string' ||
-      error.stdout.trim() !== '' || error.stderr !== frontend.stderr) return false;
-  const diagnostic = /^oreslang-llvmc:[ \t]+arithmetic requires int, got bool at byte [0-9]+\r?\n?$/;
-  if (!diagnostic.test(frontend.stderr)) return false;
+      error.stdout.trim() !== '' || typeof error.stderr !== 'string') return false;
+  // Only the two known basenames may differ. Preserve the diagnostic kind,
+  // byte offset, whitespace and line ending exactly; never strip arbitrary paths.
+  const diagnostic = /^(oreslang-llvmc:[ \t]+arithmetic requires int, got bool at byte [0-9]+)(?: \[file: (main\.atto|source\.atto)\])?(\r?\n?)$/;
+  const direct = diagnostic.exec(frontend.stderr), staged = diagnostic.exec(error.stderr);
+  if (!direct || !staged || direct[0] !== frontend.stderr || staged[0] !== error.stderr ||
+      direct[1] !== staged[1] || direct[3] !== staged[3] ||
+      !((direct[2] === 'main.atto' && staged[2] === 'source.atto') ||
+        (direct[2] === undefined && staged[2] === undefined))) return false;
   const prefix = /^command failed \([^\r\n)]*\/compiler-exact\): /;
   if (typeof error.message !== 'string' || !prefix.test(error.message)) return false;
-  return error.message.replace(prefix, '') === frontend.stderr;
+  return error.message.replace(prefix, '') === error.stderr;
 }
