@@ -45,7 +45,8 @@ export function exactScalarTypeRejection(error, frontend) {
       error.signal !== null || error.code !== undefined || error.cause !== undefined ||
       typeof error.stdout !== 'string' || error.stdout.trim() !== '' ||
       error.stderr !== frontend.stderr) return false;
-  if (!/^oreslang-llvmc:[ \t]+arithmetic requires int, got bool at byte [0-9]+ \[file: source\.atto\]\r?\n?$/.test(frontend.stderr)) return false;
+  const diagnostic = /^oreslang-llvmc:[ \t]+arithmetic requires int, got bool at byte [0-9]+ \[file: source\.atto\](?:\r?\n)?$/.exec(frontend.stderr);
+  if (!diagnostic || diagnostic[0] !== frontend.stderr) return false;
   const prefix = /^command failed \([^\r\n)]*\/compiler-exact\): /;
   return typeof error.message === 'string' && prefix.test(error.message) &&
     error.message.replace(prefix, '') === frontend.stderr;

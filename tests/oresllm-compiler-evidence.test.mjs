@@ -116,3 +116,17 @@ test('independent staged Boolean diagnostic requires matching process evidence',
  for(const bad of [stderr.replace('bool','string'),stderr.replace('34','-1'),stderr.replace('source.atto','../source.atto'),stderr+'extra',stderr.replace(' [file: source.atto]','')])
    assert.equal(exactScalarTypeRejection({...bridge,stderr:bad,message:'command failed (/tmp/compiler-exact): '+bad},{...front,stderr:bad}),false);
 });
+
+test('staged denial evidence requires one complete diagnostic and explicit process status',()=>{
+ const line='oreslang-llvmc: arithmetic requires int, got bool at byte 34 [file: source.atto]';
+ const check=(stderr,extra={})=>{
+   const front={status:1,signal:null,stdout:'',stderr,...extra};
+   const bridge={status:1,signal:null,stdout:'',stderr,message:'command failed (/tmp/compiler-exact): '+stderr};
+   return exactScalarTypeRejection(bridge,front);
+ };
+ for(const ending of ['', '\n', '\r\n']) assert.equal(check(line+ending),true);
+ for(const ending of ['\n\n','\r\n\n','\r','\n\r','\nextra\n','\n\nextra']) assert.equal(check(line+ending),false);
+ assert.equal(check(line+'\n',{error:null}),false);
+ assert.equal(check(line+'\n',{signal:undefined}),false);
+ assert.equal(check(line.replace('source.atto','main.atto')+'\n'),false);
+});
