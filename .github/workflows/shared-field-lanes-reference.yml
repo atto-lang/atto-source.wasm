@@ -1,0 +1,38 @@
+name: Shared field lanes (C guest reference, not Atto compiler parity)
+on:
+  pull_request:
+    paths:
+      - 'src/index-loan-ranges-v1.mjs'
+      - 'tests/index-loan-field-lanes-v1.test.mjs'
+      - 'verification/shared-field-lanes-guest.c'
+      - 'verification/shared-field-lanes-worker.mjs'
+      - '.github/workflows/shared-field-lanes-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Replay host geometry and C-compiled shared-memory guests
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          node --test tests/index-loan-field-lanes-v1.test.mjs
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld
+          # The fixture has no libc; use a freestanding compiler resource header.
+          for opt in 0 2; do
+            clang --target=wasm32 -O"$opt" -ffreestanding -nostdlib -matomics -mbulk-memory -Wl,--no-entry -Wl,--export=write_lane -Wl,--export=__stack_pointer -Wl,--import-memory -Wl,--shared-memory -Wl,--initial-memory=131072 -Wl,--max-memory=131072 verification/shared-field-lanes-guest.c -o "$RUNNER_TEMP/lane.wasm"
+            timeout 30 node verification/shared-field-lanes-worker.mjs "$RUNNER_TEMP/lane.wasm"
+          done
+          echo 'C_GUEST_REFERENCE_ONLY'
