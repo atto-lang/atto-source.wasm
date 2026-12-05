@@ -1,5 +1,6 @@
 // Trusted Node host boundary, not a guest import registry or worker policy.
 import {createHash} from 'node:crypto';
+import {require_debug_import_signature_v1} from './debug-import-signature-v1.mjs';
 const MAX_BYTES = 1 << 20;
 const MIN = -(1n << 63n), MAX = (1n << 63n) - 1n;
 const coord = n => Number.isInteger(n) && n > 0 && n <= 0xffffffff;
@@ -39,6 +40,7 @@ export function instantiate_debug_scalar_v1(bytes, approved_sha256, approved_gra
   const imports = WebAssembly.Module.imports(module);
   if (imports.length!==1 || imports[0].module!=='env' || imports[0].name!=='debug_emit' || imports[0].kind!=='function')
     throw new TypeError('DBG_IMPORT_SURFACE');
+  require_debug_import_signature_v1(snapshot);
   const payload = new BigUint64Array(capacity), indices = new Uint32Array(capacity), tags = new Uint8Array(capacity);
   let head=0, size=0, closed=false;
   function debug_emit(site,kind,bits) {
