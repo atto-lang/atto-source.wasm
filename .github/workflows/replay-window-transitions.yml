@@ -5,6 +5,7 @@ on:
       - 'contracts/replay_stream_v1/replay_stream.atto'
       - 'contracts/replay_stream_v1/ReplayWindowTransitions.smt2'
       - 'contracts/replay_stream_v1/ReplayIndexDomain.smt2'
+      - 'contracts/replay_stream_v1/ReplayStorageExtent.smt2'
       - '.github/workflows/replay-window-transitions.yml'
   push:
     branches: [main]
@@ -12,6 +13,7 @@ on:
       - 'contracts/replay_stream_v1/replay_stream.atto'
       - 'contracts/replay_stream_v1/ReplayWindowTransitions.smt2'
       - 'contracts/replay_stream_v1/ReplayIndexDomain.smt2'
+      - 'contracts/replay_stream_v1/ReplayStorageExtent.smt2'
       - '.github/workflows/replay-window-transitions.yml'
 permissions:
   contents: read
@@ -44,5 +46,10 @@ jobs:
           test "$index_actual" = "$(printf '%s\n' unsat unsat unsat unsat sat sat)"
           printf '%s\n' "$index_actual"
           echo 'REPLAY_INDEX_DOMAIN_ABSTRACT_PASS unsat=4 sat=2 guest_executed=0'
+          test "$(git hash-object contracts/replay_stream_v1/ReplayStorageExtent.smt2)" = cb540c991613ee2790c1f4cf2511f1e793206c59
+          storage_actual="$(z3 -T:30 contracts/replay_stream_v1/ReplayStorageExtent.smt2)"
+          test "$storage_actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat)"
+          printf '%s\n' "$storage_actual"
+          echo 'REPLAY_STORAGE_EXTENT_ABSTRACT_PASS unsat=5 sat=3 guest_executed=0'
           git diff --exit-code HEAD
           echo 'REPLAY_WINDOW_TRANSITIONS_ABSTRACT_PASS unsat=9 sat=4 guest_executed=0'
