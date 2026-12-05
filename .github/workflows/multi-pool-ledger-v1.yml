@@ -1,7 +1,7 @@
 name: Actual JS host multi-pool ledger parity
 on:
   pull_request:
-    paths: ['src/multi-pool-reservation-ledger-v1.mjs','tests/multi-pool-reservation-ledger-v1.mjs','verification/multi-pool-trace-oracle.mjs','.github/workflows/multi-pool-ledger-v1.yml']
+    paths: ['src/multi-pool-reservation-ledger-v1.mjs','tests/multi-pool-reservation-ledger-v1.mjs','tests/multi-pool-retirement-boundary.mjs','verification/multi-pool-trace-oracle.mjs','.github/workflows/multi-pool-ledger-v1.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,4 +26,5 @@ jobs:
           echo "8a3ced3c671f367e3346c2c00536aa7721f73ec4b9940e5c410edb3541002b1f  $RUNNER_TEMP/expected" | sha256sum --check
           node tests/multi-pool-reservation-ledger-v1.mjs < "$RUNNER_TEMP/cases" > "$RUNNER_TEMP/actual"
           cmp "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          node tests/multi-pool-retirement-boundary.mjs src/multi-pool-reservation-ledger-v1.mjs
           echo MULTIPOOL_JS_PASS histories=164100 transitions=664600
