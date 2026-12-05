@@ -1,0 +1,30 @@
+; Abstract staged outer reservation after arbitrary completed nested operations.
+; Nested state is independently invariant-admitted, not a trace of callbacks.
+; Two pools; slot occupancy is a count, not receipt or address identity.
+(set-logic QF_LIA)
+(declare-const cap0 Int)(declare-const cap1 Int)(declare-const slots Int)
+(declare-const u0 Int)(declare-const u1 Int)(declare-const n Int)
+(declare-const v0 Int)(declare-const v1 Int)(declare-const m Int)
+(declare-const was_closed Bool)(declare-const closed Bool)
+(declare-const staged Bool)(declare-const selected Bool)
+(declare-const a Int)(declare-const b Int)
+(define-fun inv ((x Int)(y Int)(s Int)) Bool (and (<= 0 x cap0) (<= 0 y cap1) (<= 0 s slots)))
+(assert (and (<= 0 cap0 16777216) (<= 0 cap1 16777216) (<= 1 slots 65536)
+ (inv u0 u1 n) (inv v0 v1 m) (=> was_closed closed) (<= 0 a 16777216) (<= 0 b 16777216)))
+(define-fun admit () Bool (and staged selected (not closed) (< m slots) (<= (+ v0 a) cap0) (<= (+ v1 b) cap1)))
+(define-fun x () Int (ite admit (+ v0 a) v0))
+(define-fun y () Int (ite admit (+ v1 b) v1))
+(define-fun s () Int (ite admit (+ m 1) m))
+; 1-7: safety.
+(push)(assert (not (inv x y s)))(check-sat)(pop)
+(push)(assert closed)(assert admit)(check-sat)(pop)
+(push)(assert (not staged))(assert admit)(check-sat)(pop)
+(push)(assert (not admit))(assert (or (distinct x v0) (distinct y v1) (distinct s m)))(check-sat)(pop)
+(push)(assert (= m slots))(assert admit)(check-sat)(pop)
+(push)(assert admit)(assert (or (distinct (- x v0) a) (distinct (- y v1) b) (distinct (- s m) 1)))(check-sat)(pop)
+(push)(assert (not selected))(assert admit)(check-sat)(pop)
+; 8-11: feasible reentrant close, capacity consumption, release, zero charge.
+(push)(assert (not was_closed))(assert closed)(assert staged)(assert selected)(assert (not admit))(check-sat)(pop)
+(push)(assert (<= (+ u0 a) cap0))(assert (> (+ v0 a) cap0))(assert (not admit))(check-sat)(pop)
+(push)(assert (= n slots))(assert (< m slots))(assert admit)(check-sat)(pop)
+(push)(assert admit)(assert (= a 0))(assert (= b 0))(check-sat)(pop)
