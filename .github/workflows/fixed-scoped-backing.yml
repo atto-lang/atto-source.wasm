@@ -1,0 +1,31 @@
+name: Fixed scoped backing bank
+on:
+  pull_request:
+    paths: ['src/multi-pool*','tests/multi-pool-scoped-backing-v1.mjs','.github/workflows/fixed-scoped-backing.yml']
+  push:
+    branches: [main]
+    paths: ['src/multi-pool*','tests/multi-pool-scoped-backing-v1.mjs','.github/workflows/fixed-scoped-backing.yml']
+permissions:
+  contents: read
+jobs:
+  backing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Qualify fixed backing, ledger and deterministic reuse
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object 'src/multi-pool-reservation-ledger-v1.mjs')" = fc9709b260575562d2cc9aa76faaa6a2ce977043
+          test "$(git hash-object 'src/multi-pool-scoped-backing-v1.mjs')" = 2567fecb816b109478d592fd42766fd67f017cb4
+          test "$(git hash-object 'tests/multi-pool-scoped-backing-v1.mjs')" = 7be5bfce971f1d5bb6cd1e23d477504f9c41162e
+          node tests/multi-pool-scoped-backing-v1.mjs > "$RUNNER_TEMP/bank.out"
+          printf '%s\n' 'SCOPED_BANK_PASS mode=array-buffer cases=448 admitted=279 denied=169 reuse=279 plateau=10000' 'SCOPED_BANK_PASS mode=linear-memory cases=448 admitted=279 denied=169 reuse=279 plateau=10000' | diff -u - "$RUNNER_TEMP/bank.out"
+          cat "$RUNNER_TEMP/bank.out"
