@@ -2,11 +2,21 @@
 // Wasm Component Model resource handles and async streams; abstract host state machine, no claim of WASI version support.
 // Host-only finite oracle; NOT guest/compiler/runtime evidence or a general proof.
 // Run: node spikes/research-component-resource-state-v1.mjs
+// Wave 2: stronger finite model and regression assertions; not guest evidence.
 (function suite(){
- const check=(v,m)=>{if(!v)throw Error(m)};
- function run(events){let owner="guest",state="open",drops=0;const receipts=[];for(const e of events){if(e==="offer"&&state==="open"){state="pending";receipts.push("pending");}else if(e==="accept"&&state==="pending"){state="accepted";owner="host";receipts.push("accepted");}else if(e==="cancel"&&state==="pending"){state="open";receipts.push("cancelled");}else if(e==="drop:"+owner&&state!=="closed"&&state!=="pending"){state="closed";owner=null;drops++;receipts.push("dropped");}else receipts.push("rejected");}return {owner,state,drops,receipts};}
- const a=run(["offer","cancel","accept","drop:guest","drop:guest"]);check(a.drops===1&&a.state==="closed"&&a.receipts[2]==="rejected","cancel before commit");
- const b=run(["offer","accept","cancel","drop:guest","drop:host"]);check(b.drops===1&&b.receipts[2]==="rejected"&&b.receipts[3]==="rejected","accepted transfer irreversible");
- check(run(["offer","drop:guest"]).drops===0,"pending pin");
+ const check=(x,m)=>{if(!x)throw Error(m)};
+ // Each offer has a fresh bounded abstract identity. Real resource IDs must be authenticated.
+ function run(events){let owner="guest",state="open",drops=0,epoch=0,pending=null;const receipts=[];
+ for(const [op,id] of events){if(op==="offer"&&state==="open"&&epoch<Number.MAX_SAFE_INTEGER){pending=++epoch;state="pending";receipts.push("offered:"+pending);}
+ else if(op==="accept"&&state==="pending"&&id===pending){owner="host";state="accepted";pending=null;receipts.push("accepted");}
+ else if(op==="cancel"&&state==="pending"&&id===pending){state="open";pending=null;receipts.push("cancelled");}
+ else if(op==="drop"&&id===owner&&state!=="closed"&&state!=="pending"){state="closed";owner=null;drops++;receipts.push("dropped");}
+ else receipts.push("rejected");
+ check(drops<=1&&((state==="closed")===(owner===null)),"ownership/drop invariant");
+ }return {owner,state,drops,receipts};}
+ const a=run([["offer"],["cancel",1],["offer"],["accept",1],["cancel",1],["accept",2],["drop","guest"],["drop","host"],["drop","host"]]);
+ check(a.drops===1&&a.receipts.slice(3,5).every(x=>x==="rejected")&&a.receipts[5]==="accepted","stale offer cannot settle successor");
+ const b=run([["offer"],["drop","guest"],["cancel",1],["drop","guest"]]);check(b.drops===1&&b.receipts[1]==="rejected","pending pin");
+ const c=run([["offer"],["accept",1],["cancel",1]]);check(c.owner==="host"&&c.receipts[2]==="rejected","committed transfer cannot revoke");
 })();
 console.log("host model assertions passed");
