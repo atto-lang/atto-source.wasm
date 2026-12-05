@@ -27,9 +27,9 @@ jobs:
           test "$(git hash-object 'tests/task-backing-runner-v1.mjs')" = 5b3eecea71df230c44d94dd43ecc2df629071c99
           test "$(git hash-object 'src/multi-pool-reservation-ledger-v1.mjs')" = fc9709b260575562d2cc9aa76faaa6a2ce977043
           git init -q "$RUNNER_TEMP/compiler"
-          GIT_TERMINAL_PROMPT=0 git -C "$RUNNER_TEMP/compiler" -c credential.helper= fetch --depth=1 --no-tags https://github.com/atto-lang/atto-source.rs.git a141cd54a0b07191713d11df2f07d1bd0b0a833a
+          GIT_TERMINAL_PROMPT=0 git -C "$RUNNER_TEMP/compiler" -c credential.helper= fetch --depth=1 --no-tags https://github.com/atto-lang/atto-source.rs.git 517dcf0aca57e7b8d7c5358dfd327a050ba4ed4d
           git -C "$RUNNER_TEMP/compiler" checkout --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/compiler" rev-parse HEAD)" = a141cd54a0b07191713d11df2f07d1bd0b0a833a
+          test "$(git -C "$RUNNER_TEMP/compiler" rev-parse HEAD)" = 517dcf0aca57e7b8d7c5358dfd327a050ba4ed4d
           cargo build --locked --manifest-path "$RUNNER_TEMP/compiler/Cargo.toml" --bin attoc
           d="$RUNNER_TEMP/guests"
           mkdir "$d"
