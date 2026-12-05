@@ -1,0 +1,37 @@
+; Abstract resource handoff, generations are unbounded mathematical integers.
+; States: 0 guest open, 1 pending, 2 host accepted, 3 dropped.
+; Actions: 0 offer, 1 accept, 2 cancel, 3 guest drop, 4 host drop.
+; Expected unsat, unsat, sat.
+(set-logic QF_LIA)
+(declare-const state Int)
+(declare-const gen Int)
+(declare-const drops Int)
+(declare-const ticket Int)
+(declare-const action Int)
+(define-fun inv ((s Int) (g Int) (d Int)) Bool
+  (and (<= 0 s) (<= s 3) (>= g 0) (=> (or (= s 1) (= s 2)) (> g 0))
+       (= d (ite (= s 3) 1 0))))
+(define-fun offer () Bool (and (= action 0) (= state 0)))
+(define-fun accept () Bool (and (= action 1) (= state 1) (= ticket gen)))
+(define-fun cancel () Bool (and (= action 2) (= state 1) (= ticket gen)))
+(define-fun drop () Bool (or (and (= action 3) (= state 0)) (and (= action 4) (= state 2))))
+(define-fun state2 () Int (ite offer 1 (ite accept 2 (ite cancel 0 (ite drop 3 state)))))
+(define-fun gen2 () Int (ite offer (+ gen 1) gen))
+(define-fun drops2 () Int (ite drop (+ drops 1) drops))
+(assert (inv state gen drops))
+(assert (and (>= action 0) (<= action 4)))
+(push)
+(assert (not (inv state2 gen2 drops2)))
+(check-sat)
+(pop)
+(push)
+(assert (and (= state 1) (or (= action 1) (= action 2)) (< ticket gen)))
+(assert (or (distinct state2 state) (distinct gen2 gen) (distinct drops2 drops)))
+(check-sat)
+(pop)
+(push)
+; Mutation: stale accept is permitted by pending state alone.
+(assert (and (= state 1) (= action 1) (>= ticket 1) (< ticket gen)))
+(assert (distinct (ite (and (= action 1) (= state 1)) 2 state) state))
+(check-sat)
+(pop)
