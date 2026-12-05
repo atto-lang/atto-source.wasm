@@ -2,7 +2,7 @@ import {createHash} from "node:crypto";
 import {spawnSync} from "node:child_process";
 import {mkdtemp, readFile, rm, writeFile, stat, lstat} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {resolve, isAbsolute, join} from "node:path";
+import {resolve, isAbsolute, join, basename} from "node:path";
 import {fileURLToPath} from "node:url";
 import {compileOresToWasm, readBoundedRegularFile} from "./compile-ores.mjs";
 import {readAtomicRelease} from "./atomic-release.mjs";
@@ -72,7 +72,7 @@ export function assertSelectFrontendRejection(frontend) {
     throw Error("select rejection did not come from the LLVM async/channel/select capability gate");
   return true;
 }
-export function assertStateInjectionFrontendRejection(frontend, expectedAnnotation) {
+export function assertStateInjectionFrontendRejection(frontend, expectedAnnotation, expectedFilename) {
   assertNativeFrontendRejection(frontend);
   const supportedNames = new Set(["Inject", "StateBacked", "StateContainer", "MutableStateContainer"]);
   if (!supportedNames.has(expectedAnnotation))
@@ -84,8 +84,13 @@ export function assertStateInjectionFrontendRejection(frontend, expectedAnnotati
   // substring match could accept forged extra lines, a different annotation,
   // or an artifact disguised as stderr. Demand the entire diagnostic including
   // an unsigned byte offset, with at most the normal trailing newline.
-  if (!stderr.startsWith(prefix) ||
-      !/^[0-9]+\n?$/.test(stderr.slice(prefix.length)))
+  if (expectedFilename !== undefined &&
+      (typeof expectedFilename !== "string" || !/^[A-Za-z0-9_-]+\.(?:atto|ores)$/.test(expectedFilename)))
+    throw Error("expected injection source basename must be explicit");
+  const suffix = expectedFilename === undefined ? "" : " [file: " + expectedFilename + "]";
+  const line = stderr.endsWith("\n") ? stderr.slice(0,-1) : stderr;
+  if (!line.startsWith(prefix) || !line.endsWith(suffix) ||
+      !/^[0-9]+$/.test(line.slice(prefix.length, suffix.length ? -suffix.length : undefined)))
     throw Error("injected state was not rejected by the matching native compiler-owned capability gate");
   return true;
 }
@@ -105,6 +110,15 @@ export function assertSingletonBridgeRejection(error) {
     throw Error("singleton bridge rejection must be an executed native compiler failure");
   return assertSingletonFrontendRejection(error);
 }
+export const STATE_INJECTION_CASES = Object.freeze([
+  ["backed", "StateBacked", "@StateBacked(MutableStateContainer(scope = #instance))\ndefine class Foo as\nstate {}\nend\n"],
+  ["injected", "Inject", "@Inject(MutableStateContainer())\ndefine class Foo as\nstate {}\nend\n"],
+  ["provider", "Inject", "@Inject(SessionState)\ndefine class Manager as\nend\n"],
+  ["bare", "Inject", "@Inject\ndefine class Foo as\nend\n"],
+  ["generic", "Inject", "@Inject<MutableStateContainer()>\ndefine class Foo as\nend\n"],
+  ["container", "StateContainer", "@StateContainer()\ndefine class Foo as\nend\n"],
+  ["callable", "Inject", "@Inject(SessionState)\npub fnc main(): int { return 42; }\n"]
+    ].map(Object.freeze));
 export async function verifyRealCompiler({
   compiler = process.env.ORESLANG_LLVM_COMPILER,
   compilerSha256 = process.env.ORESLANG_LLVM_COMPILER_SHA256,
@@ -132,15 +146,7 @@ export async function verifyRealCompiler({
     // WASM intentionally delegates guest Oreslang source semantics to LLVM.
     // All injected-state source must be refused by the real, SHA-pinned LLVM
     // frontend until typed region ownership/borrow lowering exists.
-    const injectionSources = [
-      ["backed", "StateBacked", "@StateBacked(MutableStateContainer(scope = #instance))\ndefine class Foo as\nstate {}\nend\n"],
-      ["injected", "Inject", "@Inject(MutableStateContainer())\ndefine class Foo as\nstate {}\nend\n"],
-      ["provider", "Inject", "@Inject(SessionState)\ndefine class Manager as\nend\n"],
-      ["bare", "Inject", "@Inject\ndefine class Foo as\nend\n"],
-      ["generic", "Inject", "@Inject<MutableStateContainer()>\ndefine class Foo as\nend\n"],
-      ["container", "StateContainer", "@StateContainer()\ndefine class Foo as\nend\n"],
-      ["callable", "Inject", "@Inject(SessionState)\npub fnc main(): int { return 42; }\n"]
-    ];
+    const injectionSources = STATE_INJECTION_CASES;
     let firstInjectionSource;
     for (const [name, annotation, body] of injectionSources) {
       const source = join(work, "deny-state-injection-" + name + ".ores");
@@ -149,7 +155,7 @@ export async function verifyRealCompiler({
       const denied = spawnSync(pinnedCompiler, ["--target=wasm32", source], {
         encoding:"utf8", timeout:30000, maxBuffer:4*1024*1024
       });
-      assertStateInjectionFrontendRejection(denied, annotation);
+      assertStateInjectionFrontendRejection(denied, annotation, basename(source));
       if (sha256((await readBoundedRegularFile(pinnedCompiler, 256 * 1024 * 1024,
           "pinned compiler grew past byte budget")).bytes) !== compilerSha256)
         throw Error("pinned compiler mutated during state-injection rejection test");
