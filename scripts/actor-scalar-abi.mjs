@@ -8,15 +8,27 @@ const EXPECTED = Object.freeze({
   oreslang_wasm_actor_on_message: {params: [0x7e], results: [0x7e]},
   oreslang_wasm_actor_teardown: {params: [], results: []}
 });
+export const ATTO_SCALAR_ACTOR_ABI = 'atto-wasm-actor-v1';
+export const LEGACY_SCALAR_ACTOR_ABI = 'legacy-oreslang-wasm-actor-v0';
+const ATTO_EXPECTED = Object.freeze(Object.fromEntries(
+  Object.entries(EXPECTED).map(([name, signature]) => [name.replace(/^oreslang_/, 'atto_'), signature])
+));
 const CHECKED_STATUS = Object.freeze({params: [], results: [0x7f]});
 const CHECKED_NAME = 'oreslang_wasm_actor_frame_status';
 const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 const fail = msg => {throw Error('WASM actor ABI: ' + msg);};
 
-export function assertScalarActorAbi(bytes, {checkedRecursionV1 = false} = {}) {
+export function assertScalarActorAbi(bytes, {
+  checkedRecursionV1 = false, actorAbi = LEGACY_SCALAR_ACTOR_ABI
+} = {}) {
   if (typeof checkedRecursionV1 !== 'boolean') fail('invalid checked recursion ABI selector');
+  if (actorAbi !== LEGACY_SCALAR_ACTOR_ABI && actorAbi !== ATTO_SCALAR_ACTOR_ABI)
+    fail('unknown scalar actor ABI profile');
+  if (checkedRecursionV1 && actorAbi !== LEGACY_SCALAR_ACTOR_ABI)
+    fail('checked recursion uses a separate legacy ABI profile');
   const expectedAbi = checkedRecursionV1
-    ? {...EXPECTED, [CHECKED_NAME]: CHECKED_STATUS} : EXPECTED;
+    ? {...EXPECTED, [CHECKED_NAME]: CHECKED_STATUS}
+    : actorAbi === ATTO_SCALAR_ACTOR_ABI ? ATTO_EXPECTED : EXPECTED;
   if (!(bytes instanceof Uint8Array) || bytes.length < 8 ||
       ![0,97,115,109,1,0,0,0].every((n,i) => bytes[i] === n))
     fail('invalid core module');
