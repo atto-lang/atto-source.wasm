@@ -1,0 +1,30 @@
+name: Lifecycle artifact verifier host tests
+on:
+  pull_request:
+    paths:
+      - 'scripts/verify-vrtl-lifecycle-wasm.mjs'
+      - 'tests/vrtl-lifecycle-artifact.test.mjs'
+      - '.github/workflows/vrtl-lifecycle-artifact.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD HEAD^{tree}
+          node --version
+      - name: Host-only artifact admission regressions
+        run: |
+          node --check scripts/verify-vrtl-lifecycle-wasm.mjs
+          node --test tests/vrtl-lifecycle-artifact.test.mjs
+          echo 'GUEST_EXECUTION=NOT_EXECUTED (no approved compiler artifact supplied)'
