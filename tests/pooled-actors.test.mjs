@@ -457,3 +457,61 @@ test('scheduler mode preserves three-actor mailbox order across repeated batches
   }
   console.log('POOLED_SCHEDULER_POLICY_PASS batches=8 dispatches=64');
 });
+
+
+test('scheduler mode bounded burst admission and terminal drain matrix on real Workers', async () => {
+  const wasm=compile();
+  const opts={trusted:true,expectedSha256:pin(wasm)};
+  let profiles=0,batches=0,accepted=0,full=0,closed=0;
+  for(const workers of [1,2]) for(const schedulerMode of ['fifo','round-robin'])
+  for(const capacity of [1,2,3,4,8]){
+    const pool=new PooledWasmActors({workers,schedulerMode,mailboxCapacity:capacity,timeoutMs:7000});
+    try {
+      const actors=[];
+      for(let i=0;i<3;i++)actors.push(await pool.spawn(wasm,opts));
+      const sums=[0n,0n,0n];
+      for(let batch=0;batch<12;batch++){
+        const observed=[],expected=[],work=[],denied=[];
+        const perActor=[[],[],[]];
+        // All admissions occur in one JS turn before Worker receipts.
+        // Rotate admission order and vary signed payloads with a deterministic pattern.
+        for(let round=0;round<capacity+2;round++)for(let k=0;k<3;k++){
+          const i=(k+batch+round)%3;
+          const value=BigInt((round+1)*(i+1))*(batch%2===0?1n:-1n);
+          const label=i+':'+round;
+          const receipt=actors[i].send(value);
+          if(round<capacity){
+            sums[i]+=value;
+            const want=sums[i];
+            expected.push(label);perActor[i].push(label);
+            work.push(receipt.then(actual=>{assert.equal(actual,want);observed.push(label);}));
+            accepted++;
+          }else{
+            denied.push(assert.rejects(receipt,/mailbox full/));
+            full++;
+          }
+        }
+        const stopping=batch===11?actors.map(a=>a.stop()):[];
+        if(stopping.length)for(const a of actors){
+          denied.push(assert.rejects(a.send(1n),/not accepting/));closed++;
+        }
+        await Promise.all([...work,...denied,...stopping]);
+        assert.equal(observed.length,expected.length);
+        assert.deepEqual([...observed].sort(),[...expected].sort());
+        for(let i=0;i<3;i++)assert.deepEqual(observed.filter(x=>x.startsWith(i+':')),perActor[i]);
+        // Only a single carrier with FIFO policy promises global admission order.
+        if(workers===1 && schedulerMode==='fifo')assert.deepEqual(observed,expected);
+        batches++;
+      }
+      assert.equal(pool.actorCount,0);
+      const fresh=await pool.spawn(wasm,opts);
+      assert.equal(await fresh.send(1n),1n);
+      await fresh.stop();
+      assert.equal(pool.actorCount,0);
+      profiles++;
+    } finally {await pool.close();}
+  }
+  assert.deepEqual({profiles,batches,accepted,full,closed},
+    {profiles:20,batches:240,accepted:2592,full:1440,closed:60});
+  console.log('WASM_WORKER_FIFO_DRAIN_PASS',JSON.stringify({profiles,batches,accepted,full,closed}));
+});
