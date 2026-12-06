@@ -8,7 +8,7 @@ test('exhaustive three-callable parking effect closure and policy', () => {
   let checked = 0, oneHopCounterexamples = 0;
   for (let graph = 0; graph < 512; graph++) {
     const calls = Array.from({length: 3}, (_, i) =>
-      [0, 1, 2].filter(j => graph & (1 << (3 * i + j)));
+      [0, 1, 2].filter(j => graph & (1 << (3 * i + j))));
     const reach = calls.map((edges, i) => [0, 1, 2].map(j => i === j || edges.includes(j)));
     for (let k = 0; k < 3; k++) {
       for (let i = 0; i < 3; i++) {
