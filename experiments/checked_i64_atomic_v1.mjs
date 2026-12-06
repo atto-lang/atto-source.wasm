@@ -64,6 +64,18 @@ if(!isMainThread){
     e.init(0n);assert.equal(e.checked_rmw(1,MIN,o,0),1);assert.equal(e.observe(),0n);
     e.init(MIN);assert.equal(e.checked_rmw(1,MIN,o,0),0);assert.equal(e.receipt(0),MIN);assert.equal(e.observe(),0n);
   }
+  const values=[MIN,MIN+1n,MIN/2n,-2n,-1n,0n,1n,2n,MAX/2n,MAX-1n,MAX];
+  let wideCases=0;
+  for(const a of values)for(const b of values)for(let o=-1;o<=5;o++)for(const sub of [false,true]){
+    e.init(a);assert.equal(e.checked_load(4,0),0);
+    const x=BigInt.asUintN(64,a),y=BigInt.asUintN(64,b),z=BigInt.asUintN(64,sub?x-y:x+y);
+    const sx=x>>63n,sy=y>>63n,sz=z>>63n,overflow=(sub?sx!==sy:sx===sy)&&sx!==sz;
+    const invalid=o<0||o>4;
+    assert.equal(e.checked_rmw(sub?1:0,b,o,0),invalid?2:overflow?1:0);
+    assert.equal(e.receipt(0),a);assert.equal(e.observe(),invalid||overflow?a:BigInt.asIntN(64,z));
+    wideCases++;
+  }
+  assert.equal(wideCases,1694);console.log('WASM_ATOMIC_WIDE_PASS cases='+wideCases);
   console.log('PASS '+pairs+' CAS order pairs and scalar boundary checks');
   for(const add of [true,false]){
     const {e,memory}=await fresh(),gate=new SharedArrayBuffer(8),g=new Int32Array(gate);
