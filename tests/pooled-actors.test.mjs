@@ -457,3 +457,50 @@ test('scheduler mode preserves three-actor mailbox order across repeated batches
   }
   console.log('POOLED_SCHEDULER_POLICY_PASS batches=8 dispatches=64');
 });
+
+test('bounded worker mailbox burst FIFO and stop drain matrix', {timeout:120000}, async () => {
+  const wasm=compile(), digest=pin(wasm);
+  let histories=0,accepted=0,full=0,closed=0;
+  for(const workers of [1,2])for(const schedulerMode of ['fifo','round-robin'])
+  for(const mailboxCapacity of [1,2,3]){
+    const pool=new PooledWasmActors({workers,schedulerMode,mailboxCapacity,maxActors:4,timeoutMs:10000});
+    try{
+      for(let repetition=0;repetition<4;repetition++){
+        const actors=await Promise.all(Array.from({length:4},()=>pool.spawn(wasm,{trusted:true,expectedSha256:digest})));
+        const sums=Array(4).fill(0n);
+        for(let burst=0;burst<4;burst++){
+          const batches=actors.map((actor,index)=>{
+            const pending=[],expected=[];
+            // All calls are made before yielding the host event loop; the
+            // bound includes the dispatched operation awaiting its receipt.
+            for(let j=0;j<mailboxCapacity+2;j++){
+              const v=BigInt((index+1)*100+burst*10+j+1);
+              const promise=actor.send(v);
+              if(j<mailboxCapacity){sums[index]+=v;expected.push(sums[index]);accepted++;}
+              else {full++;pending.push(assert.rejects(promise,/mailbox full/));continue;}
+              pending.push(promise);
+            }
+            const expectedResults=expected.concat([undefined,undefined]);
+            if(burst===3){
+              const stop=actor.stop();
+              assert.equal(actor.stop(),stop);
+              closed++;
+              pending.push(assert.rejects(actor.send(1n),/not accepting/),stop);
+              expectedResults.push(undefined,null);
+            }
+            histories++;
+            return {pending,expectedResults};
+          });
+          await Promise.all(batches.map(async ({pending,expectedResults})=>{
+            assert.deepEqual(await Promise.all(pending),expectedResults);
+          }));
+        }
+        assert.equal(pool.actorCount,0);
+        assert.equal(pool.activeWorkerCount,workers);
+      }
+    }finally{await pool.close();}
+  }
+  assert.equal(histories,768);assert.equal(accepted,1536);
+  assert.equal(full,1536);assert.equal(closed,192);
+  console.log('WASM_POOLED_FIFO_STOP_PASS',JSON.stringify({histories,accepted,full,closed}));
+});
