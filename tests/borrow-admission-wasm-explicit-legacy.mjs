@@ -2,7 +2,8 @@
 // This is not a borrow-default-v1 profile gate or an inferred-loan proof.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp,readFile,writeFile,mkdir,readdir} from 'node:fs/promises';
+import {mkdtemp,readFile,writeFile,mkdir,readdir,lstat} from 'node:fs/promises';
+import {rejectedOutputClean} from './borrow-admission-output-v1.mjs';
 import {tmpdir} from 'node:os';
 import {join,isAbsolute} from 'node:path';
 import {compileOresToWasm,readBoundedRegularFile} from '../scripts/compile-ores.mjs';
@@ -12,7 +13,7 @@ import {cleanupRealCompilerWorkspace} from '../scripts/cleanup-real-compiler.mjs
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const gitBlob=b=>createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex');
 const corpus=await readFile(new URL('./borrow-admission-executable-v1.mjs',import.meta.url));
-assert.equal(gitBlob(corpus),'56d6e4fab77e5e733b368606bf14822691012877');
+assert.equal(gitBlob(corpus),'d3dff47c7238574d7f6822aed25405337b75cf19');
 // These are the three shared explicit-legacy strings. The independent
 // runner uses the actual bridge and verifies publication directly;
 // no inferred-profile or self-test output can satisfy this receipt.
@@ -39,11 +40,13 @@ try{
   await mkdir(dir);
   const source=join(dir,'source.ores'),output=join(dir,'guest.wasm');
   await writeFile(source,code,{flag:'wx',mode:0o400});
+  const originalDirectory=await lstat(dir);
   const build=()=>compileOresToWasm({compiler,compilerSha256:digest,source,output,environment:'browser',publication:'atomic'});
   if(!accept){
    await assert.rejects(build,e=>e.status===1&&e.signal===null&&e.stdout===''&&
      /^oreslang-llvmc: ownership violation: cannot mutate through shared class borrow(?: at byte [0-9]+)?(?: \[file: source\.ores\])?\s*$/.test(String(e.stderr)));
    assert.deepEqual(await readdir(dir),['source.ores'],'rejected source left artifacts');
+   assert.equal(rejectedOutputClean(dir,source,code,originalDirectory),true,'rejection changed source or output directory');
    rejections++;
   }else{
    const receipt=await build(),release=await readAtomicRelease(output);
