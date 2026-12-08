@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'runtime/sqlite-mutation-port-v1.node.mjs'
+      - 'runtime/sqlite-guest-admission-v1.node.mjs'
+      - 'tests/sqlite-guest-admission-v1.test.mjs'
       - 'tests/sqlite-mutation-port-v1.test.mjs'
       - 'tests/sqlite-mutation-fault-v1.test.mjs'
       - 'verification/sqlite-native-differential.*'
@@ -25,7 +27,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           node --version
-          node --test tests/sqlite-mutation-port-v1.test.mjs tests/sqlite-mutation-fault-v1.test.mjs
+          node --test tests/sqlite-mutation-port-v1.test.mjs tests/sqlite-mutation-fault-v1.test.mjs tests/sqlite-guest-admission-v1.test.mjs
       - name: Checkout pinned public native provider
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
