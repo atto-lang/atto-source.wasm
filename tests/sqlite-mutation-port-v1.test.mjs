@@ -11,6 +11,7 @@ const eq=(a,b)=>{checks++;assert.deepEqual(a,b);};
 const want=(status,version=0n,sequence=0n)=>({status,version,sequence});
 const put=(p,id,e,b)=>p.put(cap,id,digest,'k',BigInt(e),Uint8Array.of(b));
 try{
+ checks++;assert.throws(()=>openSqlitePort(opts(':memory:')),/durable WAL required/);
  for(let code=0;code<256;code++){
   const p=openSqlitePort(opts(join(tmp,'trace-'+code+'.db')));
   try{
@@ -45,6 +46,9 @@ try{
   const args=[0,1,4,40,1,0n,50,1,64];
   eq(run(...args.slice(0,8),65530),S.INVALID);
   eq(run(-1,...args.slice(1)),S.INVALID);
+  eq(run(0,4097,...args.slice(2)),S.INVALID);
+  eq(run(...args.slice(0,7),1048577,64),S.INVALID);
+  checks++;assert.throws(()=>sqliteMutationImport(p,cap,new WebAssembly.Memory({initial:1,maximum:1,shared:true})),/private memory required/);
   b[0]=255;eq(run(...args),S.INVALID);b[0]=97;
   eq(run(...args),S.OK);const view=new DataView(mem.buffer,64,24);eq(view.getBigInt64(8,true),1n);eq(view.getBigInt64(16,true),1n);
   eq(run(...args),S.REPLAY);

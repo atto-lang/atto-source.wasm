@@ -32,7 +32,10 @@ export function openSqlitePort({path,owner,capability,maxOperations,maxBytes}) {
     return row&&row.tenant===o.tenant&&row.actor===o.actor&&row.incarnation===o.incarnation&&row.issuer===o.issuer;
   }
   try{
-    db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
+    db.exec('PRAGMA busy_timeout=5000');
+    if(query('PRAGMA journal_mode=WAL').journal_mode!=='wal')throw new Error('durable WAL required');
+    db.exec('PRAGMA synchronous=FULL');
+    if(query('PRAGMA synchronous').synchronous!==2n)throw new Error('FULL synchronization required');
     transaction(()=>{
       db.exec('CREATE TABLE IF NOT EXISTS fence(slot INTEGER PRIMARY KEY CHECK(slot=1),tenant INTEGER NOT NULL,actor INTEGER NOT NULL,incarnation INTEGER NOT NULL,issuer INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS config(slot INTEGER PRIMARY KEY CHECK(slot=1),ops INTEGER NOT NULL,bytes INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS records(k TEXT PRIMARY KEY,v INTEGER NOT NULL,b BLOB NOT NULL);CREATE TABLE IF NOT EXISTS receipts(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,k TEXT NOT NULL,expected INTEGER NOT NULL,d BLOB NOT NULL,b BLOB NOT NULL)');
       run('INSERT OR IGNORE INTO config VALUES(1,?,?)',maxOperations,maxBytes);
