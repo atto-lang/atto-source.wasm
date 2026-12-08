@@ -10,6 +10,7 @@ const BOUNDARIES = new Set([
 ]);
 
 const MAX_TRACE_BOUNDARIES = 8;
+const MAX_U64 = (1n << 64n) - 1n;
 
 const CALLBACK_FIELDS = [
   "kind",
@@ -50,10 +51,14 @@ function snapshotRecord(value, fields, fieldSet, label) {
 
 function snapshotTrace(value, boundary, elided) {
   if (!Array.isArray(value)) throw new TypeError("invalid callback trace boundary history");
+  // Reject oversized ordinary arrays before enumerating their elements.
+  const length = Object.getOwnPropertyDescriptor(value, "length")?.value;
+  if (!Number.isInteger(length) || length < 1 || length > MAX_TRACE_BOUNDARIES) {
+    throw new TypeError("invalid callback trace boundary history");
+  }
   const descriptors = Object.getOwnPropertyDescriptors(value);
-  const length = descriptors.length?.value;
-  if (!Number.isInteger(length) || length < 1 || length > MAX_TRACE_BOUNDARIES
-      || Reflect.ownKeys(descriptors).length !== length + 1) {
+  if (descriptors.length?.value !== length ||
+      Reflect.ownKeys(descriptors).length !== length + 1) {
     throw new TypeError("invalid callback trace boundary history");
   }
   const trace = [];
@@ -79,15 +84,15 @@ function freezeCallback(value) {
 let currentCallbackContext = null;
 
 function asPositiveBigInt(value, field) {
-  if (typeof value !== "bigint" || value <= 0n) {
-    throw new TypeError(`${field} must be a positive bigint`);
+  if (typeof value !== "bigint" || value <= 0n || value > MAX_U64) {
+    throw new TypeError(`${field} must be a positive bigint within u64`);
   }
   return value;
 }
 
 function asNonNegativeBigInt(value, field) {
-  if (typeof value !== "bigint" || value < 0n) {
-    throw new TypeError(`${field} must be a non-negative bigint`);
+  if (typeof value !== "bigint" || value < 0n || value > MAX_U64) {
+    throw new TypeError(`${field} must be a non-negative bigint within u64`);
   }
   return value;
 }
@@ -165,6 +170,10 @@ export function deriveExecutionCallbackContext(parentContext, boundary) {
     throw new TypeError("invalid Ores callback boundary");
   }
   const parent = validateCallback(parentContext);
+  if (parent.traceBoundaries.length === MAX_TRACE_BOUNDARIES &&
+      parent.traceElided === MAX_U64) {
+    throw new RangeError("callback trace elision counter exhausted");
+  }
   const trace = [...parent.traceBoundaries, boundary];
   let traceElided = parent.traceElided;
   while (trace.length > MAX_TRACE_BOUNDARIES) {

@@ -1,0 +1,17 @@
+(set-logic QF_LIA)
+; Proposed u64 provenance limits; abstract transition, not JS refinement.
+(define-fun max () Int 18446744073709551615)
+(declare-const len Int)(declare-const elided Int)
+(assert (and (<= 1 len 8) (<= 0 elided max) (=> (> elided 0) (= len 8))))
+(define-fun full () Bool (= len 8))
+(define-fun allowed () Bool (or (not full) (< elided max)))
+(define-fun nextLen () Int (ite allowed (ite full 8 (+ len 1)) len))
+(define-fun nextElided () Int (ite (and allowed full) (+ elided 1) elided))
+(push)(assert (or (< nextLen 1) (> nextLen 8)))(check-sat)(pop)
+(push)(assert (or (< nextElided 0) (> nextElided max)))(check-sat)(pop)
+(push)(assert (> nextElided 0))(assert (distinct nextLen 8))(check-sat)(pop)
+(push)(assert allowed)(assert (distinct (+ nextLen nextElided) (+ len elided 1)))(check-sat)(pop)
+(push)(assert (not allowed))(assert (or (distinct nextLen len) (distinct nextElided elided)))(check-sat)(pop)
+(push)(assert full)(assert (= elided max))(assert allowed)(check-sat)(pop)
+; Mutant: no overflow guard admits a count outside u64.
+(push)(assert full)(assert (= elided max))(assert (> (+ elided 1) max))(check-sat)(pop)
