@@ -6,6 +6,8 @@ on:
       - 'verification/budget-wasm.mjs'
       - 'verification/receipt-authority.c'
       - 'verification/receipt-authority.mjs'
+      - 'verification/early-release.c'
+      - 'verification/early-release.mjs'
       - '.github/workflows/checked-memory-budget-wasm.yml'
 permissions:
   contents: read
@@ -31,4 +33,8 @@ jobs:
           for opt in 0 3; do
             clang --target=wasm32 -O"$opt" -nostdlib -Wl,--no-entry verification/receipt-authority.c -o /tmp/receipt-authority.wasm
             node verification/receipt-authority.mjs /tmp/receipt-authority.wasm | grep -Fx 'PASS cases=155520 accepted=96 generation_checks=6'
+          done
+          for opt in 0 3; do
+            clang --target=wasm32 -O"$opt" -Wall -Wextra -Werror -nostdlib -Wl,--no-entry verification/early-release.c -o /tmp/early-release.wasm
+            node verification/early-release.mjs /tmp/early-release.wasm | grep -Fx 'PASS cases=14641 invalid=12221 changed=376'
           done
