@@ -148,6 +148,51 @@ test("singleton real-compiler gate requires compiler-owned capability diagnostic
   }), /diagnosed error/);
 });
 
+test("singleton LLVM diagnostic cannot be laundered through echoed source or split stderr lines", async () => {
+  const {assertSingletonFrontendRejection} =
+    await import("../scripts/verify-real-compiler.mjs");
+  const correct = "oreslang-llvmc: ORES-SINGLETON-UNSUPPORTED: native singleton declarations require five-backend guest execution parity at byte 7";
+  const base = {status:1, signal:null, error:undefined, stdout:"", stderr:correct};
+  assert.equal(assertSingletonFrontendRejection(base), true);
+  for (const stderr of [
+    "oreslang-llvmc: syntax error at byte 7\n// ORES-SINGLETON-UNSUPPORTED: five-backend guest execution parity",
+    "oreslang-llvmc:\nORES-SINGLETON-UNSUPPORTED: five-backend guest execution parity at byte 7",
+    "oreslang-llvmc: ORES-SINGLETON-UNSUPPORTED: syntax error at byte 7\nthird-party: five-backend guest execution parity",
+    "warning: ORES-SINGLETON-UNSUPPORTED: five-backend guest execution parity\noreslang-llvmc: unexpected token at byte 7",
+    "oreslang-llvmc: syntax error for ORES-SINGLETON-UNSUPPORTED: five-backend guest execution parity",
+    "oreslang-llvmc: ORES-SINGLETON-UNSUPPORTED: syntax error at byte 7\noreslang-llvmc: five-backend guest execution parity"
+  ]) {
+    assert.throws(() => assertSingletonFrontendRejection({...base, stderr}),
+      /required compiler-owned admission gate/);
+  }
+  assert.throws(() => assertSingletonFrontendRejection({...base, stdout:"(module)"}),
+    /diagnosed error/);
+});
+
+test("singleton Wasm bridge cannot treat generic command failure as source rejection", async () => {
+  const {assertSingletonBridgeRejection} =
+    await import("../scripts/verify-real-compiler.mjs");
+  const diagnostic = "oreslang-llvmc: ORES-SINGLETON-UNSUPPORTED: native singleton declarations require five-backend guest execution parity at byte 7";
+  const sourceFailure = Object.assign(new Error("command failed (/pinned/compiler): " + diagnostic), {
+    status:1, signal:null, stdout:"", stderr:diagnostic
+  });
+  assert.equal(assertSingletonBridgeRejection(sourceFailure), true);
+  for (const failure of [
+    Object.assign(new Error("unexpected Wasm compiler error"), {
+      status:1, signal:null, stdout:"", stderr:diagnostic
+    }),
+    Object.assign(new Error("command failed (/usr/bin/clang): linker unavailable"), {
+      status:1, signal:null, stdout:"", stderr:"ld.lld: missing object"
+    }),
+    Object.assign(new Error("command failed (/pinned/compiler): process crashed"), {
+      status:null, signal:"SIGSEGV", stdout:"", stderr:diagnostic
+    }),
+    Object.assign(new Error("command failed (/pinned/compiler): emitted partial IR"), {
+      status:1, signal:null, stdout:"define i64 @main() { ret i64 42 }", stderr:diagnostic
+    })
+  ]) assert.throws(() => assertSingletonBridgeRejection(failure));
+});
+
 test("select real-compiler gate requires LLVM capability diagnostic and no IR", async () => {
   const {assertSelectFrontendRejection} =
     await import("../scripts/verify-real-compiler.mjs");
@@ -244,4 +289,19 @@ test("value-pipeline source fixture is byte-identical to shared conformance", as
     .update(Buffer.from("blob " + invalid.length + String.fromCharCode(0)))
     .update(invalid).digest("hex");
   assert.equal(invalidGitSha, "7d0bb7f4984f22eb44d6d2c05c8008128aaed15a");
+});
+
+test("nominal overload denial fixture uses equal-arity distinct enum declarations", async () => {
+  const {readFile} = await import("node:fs/promises");
+  const source = await readFile(
+    new URL("../examples/nominal-overload-unsupported.ores", import.meta.url),
+    "utf8"
+  );
+  assert.match(source, /define enum Color as\s+Red\s+end/);
+  assert.match(source, /define enum Mode as\s+Fast\s+end/);
+  assert.match(source, /fnc pick\(Color value\): int/);
+  assert.match(source, /fnc pick\(Mode value\): int/);
+  assert.match(source, /return pick\(Color\.Red\);/);
+  // The live-pinned compiler/wasm artifact denial is separately required
+  // by verify-real-compiler.mjs; a fixture shape check is not that proof.
 });

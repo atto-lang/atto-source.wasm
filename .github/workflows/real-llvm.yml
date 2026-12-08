@@ -13,12 +13,21 @@ jobs:
   integration:
     # Credentialed build may execute only from the protected default branch.
     # Never dispatch private compiler source into arbitrary PR-controlled code.
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected == true
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
       ORESLANG_LLVM_SOURCE_SHA: b83f540269a256e549cc9160b6b43bf37d33fb0f
     steps:
+      - name: Reject unprotected or non-manual source invocation before secret access
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = 'true'
+          test "$GITHUB_EVENT_NAME" = 'workflow_dispatch'
+          test "$GITHUB_REF" = 'refs/heads/main'
+          test "$GITHUB_REF_PROTECTED" = 'true'
+          test "$GITHUB_REPOSITORY" = 'atto-lang/atto-source.wasm'
       - name: Require authorized private LLVM read access
         shell: bash
         env:
@@ -33,7 +42,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Bind protected Wasm main checkout
       - name: Verify exact Wasm checkout and reviewed portable scalar source blobs
         shell: bash
         env:
@@ -82,12 +90,43 @@ jobs:
         run: |
           echo "ORESLANG_LLVM_COMPILER=$PWD/llvm-build/oreslang-llvmc" >> "$GITHUB_ENV"
           echo "ORESLANG_LLVM_COMPILER_SHA256=$(sha256sum llvm-build/oreslang-llvmc | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
+      - name: Verify delegated pinned LLVM compiler rejects unsupported Option syntax
+        run: |
+          python3 scripts/check_option_pattern_contract.py --backend llvm \
+            --revision "$ORESLANG_LLVM_SOURCE_SHA" --report option-pattern-wasm-delegated.json \
+            -- "$ORESLANG_LLVM_COMPILER" '{source}'
+      - name: Preserve delegated LLVM admission report (not Wasm parity)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: option-pattern-wasm-delegated-admission
+          path: option-pattern-wasm-delegated.json
+          if-no-files-found: ignore
       - name: Run WebAssembly regression suite
         run: npm test
       - name: Execute genuine Oreslang-to-Wasm end-to-end gate
         run: npm run test:real-compiler
       - name: Execute mandatory pinned boolean Wasm32 guest and type rejection matrix
         run: npm run test:bool-wasm32
+      - name: Require five compiler-owned negative rejections and positive IR evidence
+        shell: bash
+        env:
+          ATTO_NATIVE_NEGATIVE_REQUIRED: '1'
+          ATTO_NATIVE_NEGATIVE_RECEIPT_PATH: ${{ runner.temp }}/atto-native-negative-frontend.json
+        run: |
+          set -euo pipefail
+          test -n "${ORESLANG_LLVM_COMPILER:-}"
+          test -n "${ORESLANG_LLVM_COMPILER_SHA256:-}"
+          npm run test:real-negative-frontend | tee "$RUNNER_TEMP/atto-native-negative-frontend.tap"
+          test -s "$ATTO_NATIVE_NEGATIVE_RECEIPT_PATH"
+          node scripts/verify-native-negative-receipt.mjs "$ATTO_NATIVE_NEGATIVE_RECEIPT_PATH"
+      - name: Upload source-local compiler-negative evidence (not guest or AOT certification)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wasm-native-frontend-negative-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/atto-native-negative-frontend.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload source-bound boolean guest evidence (not Java certification)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

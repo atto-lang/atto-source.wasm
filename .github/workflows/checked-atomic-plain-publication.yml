@@ -1,0 +1,31 @@
+name: Checked atomic ordinary-data publication (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'experiments/checked_i64_atomic_v1.c'
+      - 'experiments/checked_i64_atomic_plain_payload.c'
+      - 'experiments/checked_i64_atomic_plain_publication.mjs'
+      - '.github/workflows/checked-atomic-plain-publication.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publication:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exercise actual Wasm atomic kernel
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git hash-object experiments/checked_i64_atomic_v1.c
+          for opt in 0 2; do
+            clang --target=wasm32 -O"$opt" -Wall -Wextra -Werror -matomics -mbulk-memory -nostdlib -Wl,--no-entry,--import-memory,--shared-memory,--initial-memory=393216,--max-memory=393216,--export=__stack_pointer,--export=init,--export=observe,--export=receipt,--export=checked_load,--export=checked_store,--export=checked_cas,--export=checked_rmw,--export=plain_write,--export=plain_read experiments/checked_i64_atomic_v1.c experiments/checked_i64_atomic_plain_payload.c -o "$RUNNER_TEMP/publication-O$opt.wasm"
+            timeout 70s node experiments/checked_i64_atomic_plain_publication.mjs "$RUNNER_TEMP/publication-O$opt.wasm"
+          done

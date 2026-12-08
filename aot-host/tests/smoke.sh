@@ -96,13 +96,13 @@ fi
 "$fixtures" generate "$tmp"
 node --input-type=module - "$tmp" <<'JS'
 import {readFileSync} from 'node:fs';
-for (const name of ['valid','start','table','extra-memory','import','element']) {
+for (const name of ['valid','start','table','extra-memory','import','element','simd','tail-call']) {
   const bytes=readFileSync(process.argv[2]+'/'+name+'.wasm');
   if (!WebAssembly.validate(bytes)) throw Error(name+' negative fixture is malformed');
 }
 JS
 "$builder" "$tmp/valid.wasm" "$(sha256sum "$tmp/valid.wasm" | cut -d ' ' -f 1)" "$tmp/valid.cwasm" > "$tmp/valid.meta"
-for reason in start table extra-memory import element; do
+for reason in start table extra-memory import element simd tail-call; do
   if "$builder" "$tmp/$reason.wasm" "$(sha256sum "$tmp/$reason.wasm" | cut -d ' ' -f 1)" "$tmp/$reason.cwasm" > /dev/null 2>&1; then
     echo "AOT precompiler admitted forbidden $reason section" >&2
     exit 1
@@ -258,6 +258,13 @@ if [[ "$tenant_result" != "wasmtime_tenant_store_isolation=ok" ]]; then
   echo "Wasmtime tenant-store isolation failed: $tenant_result" >&2
   exit 1
 fi
+# Unlike an individual Wasmtime out-of-fuel call, this compiled-guest test
+# makes repeated successful calls and proves the logical budget is conserved.
+conserve_result="$("$runner" --tenant-fuel-conservation-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin")"
+if [[ "$conserve_result" != "wasmtime_tenant_fuel_conservation=ok" ]]; then
+  echo "Wasmtime tenant lifetime fuel conservation failed: $conserve_result" >&2
+  exit 1
+fi
 if "$runner" --tenant-isolation-smoke "$tmp/tenant-counter.cwasm" "$(printf '0%.0s' {1..64})" > /dev/null 2>&1; then
   echo "tenant smoke bypassed AOT digest check" >&2
   exit 1
@@ -370,5 +377,33 @@ if "$runner" --tenant-fuel-starvation-smoke "$tmp/tenant-fuel-starvation.cwasm" 
   echo "fuel smoke accepted an incorrect AOT digest" >&2
   exit 1
 fi
+
+# Run destructive Drop probes only in isolated child processes. Require
+# SIGABRT and the specific guard marker, never an unrelated trap or timeout.
+(
+ulimit -c 0
+node --input-type=module - "$runner" "$tmp/tenant-fuel-starvation.cwasm" "$spin_pin" <<'JS'
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+const [runner, artifact, pin] = process.argv.slice(2);
+for (const mode of ['receipt','claimed','waiting','drained','idle']) {
+  const result = spawnSync(runner, [`--tenant-drop-${mode}-smoke`, artifact, pin, '1000000'],
+    {encoding:'utf8', timeout:15000, maxBuffer:1048576});
+  assert.ifError(result.error);
+  const reported = mode === 'idle' ? 'empty-ledgers' : mode;
+  assert.ok(result.stderr.includes(`TENANT_REGISTRY_DROP_ENTER mode=${reported}`), `${mode}: ${result.stderr}`);
+  if (['receipt','claimed','waiting'].includes(mode)) {
+    assert.equal(result.signal, 'SIGABRT', mode);
+    assert.equal(result.status, null, mode);
+    assert.ok(!result.stdout.includes('TENANT_REGISTRY_DROP_RETURNED'), mode);
+  } else {
+    assert.equal(result.status, 0, mode);
+    assert.equal(result.signal, null, mode);
+    assert.ok(result.stdout.includes(`TENANT_REGISTRY_DROP_RETURNED mode=${reported}`), mode);
+  }
+}
+console.log('TENANT_REGISTRY_DROP_PASS fail_stop=3 clean=2');
+JS
+)
 
 echo 'AOT smoke: positive scalars, strict policy negatives, tenant store/memory-growth/fuel isolation and release-mode denial passed'

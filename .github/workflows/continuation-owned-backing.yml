@@ -1,0 +1,33 @@
+name: Actual continuation backing retention
+on:
+  pull_request:
+    paths: ['src/continuation-backing-v1.mjs','tests/continuation-backing-v1.mjs','src/multi-pool-scoped-backing-v1.mjs','src/multi-pool-reservation-ledger-v1.mjs','.github/workflows/continuation-owned-backing.yml']
+  push:
+    branches: [main]
+    paths: ['src/continuation-backing-v1.mjs','tests/continuation-backing-v1.mjs','src/multi-pool-scoped-backing-v1.mjs','src/multi-pool-reservation-ledger-v1.mjs','.github/workflows/continuation-owned-backing.yml']
+permissions:
+  contents: read
+jobs:
+  backing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute real backing and suspended execution lease
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object 'src/continuation-backing-v1.mjs')" = 69ce85103a12d884a4638384abfeebcf70c3036d
+          test "$(git hash-object 'tests/continuation-backing-v1.mjs')" = 3589a1302504cf99fb6e9f08133932bf7a1a8473
+          test "$(git hash-object 'src/multi-pool-scoped-backing-v1.mjs')" = 2567fecb816b109478d592fd42766fd67f017cb4
+          test "$(git hash-object 'src/multi-pool-reservation-ledger-v1.mjs')" = fc9709b260575562d2cc9aa76faaa6a2ce977043
+          node tests/continuation-backing-v1.mjs | tee "$RUNNER_TEMP/result"
+          for mode in array-buffer linear-memory; do
+           grep -Fx "CONTINUATION_BACKING_PASS mode=$mode histories=256 async=256 borrow_pairs=256" "$RUNNER_TEMP/result"
+          done

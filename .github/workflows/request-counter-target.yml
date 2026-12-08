@@ -1,0 +1,36 @@
+name: Request counter target reference (not production)
+on:
+  pull_request:
+    paths:
+      - 'verification/request-counter-boundary.wat'
+      - 'verification/request-counter-wasm-test.mjs'
+      - '.github/workflows/request-counter-target.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'verification/request-counter-boundary.wat'
+      - 'verification/request-counter-wasm-test.mjs'
+      - '.github/workflows/request-counter-target.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Execute exact target reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/request-counter-boundary.wat)" = eebab57fe70adfd6098656077194eb5081434430
+          test "$(git hash-object verification/request-counter-wasm-test.mjs)" = 7c6a77259d2dc8a055b51ce17440cdde1bc95206
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wabt
+          wat2wasm verification/request-counter-boundary.wat -o "$RUNNER_TEMP/counter.wasm"
+          node verification/request-counter-wasm-test.mjs "$RUNNER_TEMP/counter.wasm"
