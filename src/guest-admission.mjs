@@ -5,6 +5,10 @@ import {snapshotGuestBytes} from "./snapshot-guest-bytes.mjs";
 import {validateCoreOptions} from "./validate-core-options.mjs";
 import {admitSharedReactorOptions} from "./shared-reactor-policy.mjs";
 import {assertVisibilityProfileEntry} from "./visibility-profile.mjs";
+import {readDeclarativeExports} from "./declarative-exports.mjs";
+const NativeWasmModule = WebAssembly.Module;
+const nativeModuleImports = NativeWasmModule.imports;
+const nativeModuleExports = NativeWasmModule.exports;
 const ownKeys = Reflect.ownKeys;
 const objectKeys = Object.keys;
 const arraySome = Function.prototype.call.bind(Array.prototype.some);
@@ -114,24 +118,35 @@ export function compileAdmittedCoreGuest(input, options = {}) {
   if (memoryCount !== 1 || !hasMemoryMaximum) {
     throw Error("guest requires exactly one privately defined, bounded linear memory");
   }
-  const module = new WebAssembly.Module(bytes);
+  const module = new NativeWasmModule(bytes);
+  // Both wire profiles independently restrict the host ABI; neither grants it.
   assertVisibilityProfileEntry(module, entry);
-  const imports = WebAssembly.Module.imports(module);
+  const declared = readDeclarativeExports(module);
+  for (let i=0; i<declared.length; i++) {
+    const e=declared[i];
+    if (e.name===entry && e.visibility==="package")
+      throw Error("EXPORT_PACKAGE_ENTRY_PUBLIC: private declaration cannot be a core guest entry");
+    if (e.name===entry && e.kind!=="fnc")
+      throw Error("EXPORT_DECLARATIVE_ENTRY_KIND_DENIED");
+  }
+  const imports = nativeModuleImports(module);
   if (imports.length !== 0) {
     throw Error("host imports denied: " + imports.map(x => x.module + "." + x.name).join(", "));
   }
   // Check function signature; JavaScript can silently coerce omitted params.
   assertCoreI64Entry(bytes, entry);
-  const exports = WebAssembly.Module.exports(module);
-  if (!exports.some(x => x.name === entry && x.kind === "function")) {
-    throw Error("missing guest entry function");
+  const exports = nativeModuleExports(module);
+  let hasEntry=false, hasMemory=false, otherCount=0, otherNames="";
+  for (let i=0; i<exports.length; i++) {
+    const item=exports[i];
+    if (item.name===entry && item.kind==="function") hasEntry=true;
+    else if (item.name==="memory" && item.kind==="memory") hasMemory=true;
+    else { otherCount++; otherNames+=(otherCount>1?", ":"")+item.name; }
   }
-  // Match the native Wasmtime scalar ABI: memory is a required explicit export.
-  if (!exports.some(x => x.name === "memory" && x.kind === "memory")) {
-    throw Error("guest must export exactly one bounded memory");
-  }
-  const otherExports = exports.filter(x => x.name !== entry && !(x.name === "memory" && x.kind === "memory"));
-  if (otherExports.length) throw Error("unexpected guest exports: " + otherExports.map(x => x.name).join(", "));
+  if (!hasEntry) throw Error("missing guest entry function");
+  if (!hasMemory) throw Error("guest must export exactly one bounded memory");
+  // Count unexpected exports independently of their names (empty names are legal Wasm).
+  if (otherCount) throw Error("unexpected guest exports: " + otherNames);
   const admission = Object.freeze({
     schemaVersion: 1, profile: "core-wasm.i64-v1",
     sha256, bytes: bytes.byteLength, entry,

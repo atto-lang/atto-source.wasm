@@ -32,6 +32,7 @@
     "test:real-tenant-vm": "node scripts/verify-real-tenant-vm-actors.mjs",
     "test:real-negative-frontend": "ATTO_NATIVE_NEGATIVE_REQUIRED=1 node --test tests/native-frontend-negative-evidence.test.mjs",
     "test:real-actor-guest-frames": "ATTO_REQUIRE_WASM_GUEST_FRAME=1 node --test tests/compiled-actor-guest-frame-m1.test.mjs",
-    "test:real-wasm-actor-recursion": "ATTO_REQUIRE_REAL_ACTOR_RECURSION=1 node --test tests/checked-recursive-actor-v1.test.mjs"
+    "test:real-wasm-actor-recursion": "ATTO_REQUIRE_REAL_ACTOR_RECURSION=1 node --test tests/checked-recursive-actor-v1.test.mjs",
+    "test:real-atto-exports": "node scripts/verify-real-atto-declarative-exports.mjs"
   }
 }
