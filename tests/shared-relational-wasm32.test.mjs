@@ -17,9 +17,11 @@ const pins={
   "stdlib/core/query_range.atto": "fc7ba6d56993570295563d22d3ba428ed8447146",
   "conformance/relational/query_range.atto": "ce2d82cb1bf6a278bcf83b364215f7705983bb43",
   "stdlib/core/query_key.atto": "9598b3416812fba835632dc1bc9f01e4437d48c1",
-  "conformance/relational/query_key.atto": "d46d09c9c6a0a74b3e83282f3c385edf9b11973c"
+  "conformance/relational/query_key.atto": "d46d09c9c6a0a74b3e83282f3c385edf9b11973c",
+  "stdlib/core/query_index.atto": "b56cb7b9ec0e2119945c73fcecbcff352635cc52",
+  "conformance/relational/query_index.atto": "d3afbd24266f7511578893dbc9382b6e7b61b6f7"
 };
-const cases=[["query_bounds","query"],["query_truth","truth"],["query_range","ranges"],["query_key","keys"]];
+const cases=[["query_bounds","query"],["query_truth","truth"],["query_range","ranges"],["query_key","keys"],["query_index","index"]];
 const sha256=b=>createHash('sha256').update(b).digest('hex');
 const blob=b=>createHash('sha1').update(Buffer.from('blob '+b.length+'\0','ascii')).update(b).digest('hex');
 async function load(path){
@@ -27,7 +29,7 @@ async function load(path){
  assert.equal(blob(bytes),pins[path],'shared blob drift '+path);
  return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
 }
-test('eight exact relational source blobs (source only)',async()=>{
+test('ten exact relational source blobs (source only)',async()=>{
  for(const p of Object.keys(pins))await load(p);
 });
 for(const [name,alias] of cases)test('real isolated wasm32 '+name,{

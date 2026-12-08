@@ -40,7 +40,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
           cmake -G Ninja -S "$RUNNER_TEMP/rel-llvm" -B "$RUNNER_TEMP/rel-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
           cmake --build "$RUNNER_TEMP/rel-build" --target oreslang-llvmc --parallel 2
-      - name: Execute four isolated real wasm32 guests
+      - name: Execute five isolated real wasm32 guests
         run: |
           set -euo pipefail
           export ORESLANG_LLVM_COMPILER="$RUNNER_TEMP/rel-build/oreslang-llvmc"
@@ -48,8 +48,8 @@ jobs:
           export ATTO_RELATIONAL_WASM_REQUIRED=1
           echo "COMPILER_SHA256=$ORESLANG_LLVM_COMPILER_SHA256"
           node --test --test-reporter=tap tests/shared-relational-wasm32.test.mjs | tee "$RUNNER_TEMP/rel.tap"
-          grep -Fx '# tests 5' "$RUNNER_TEMP/rel.tap"
-          grep -Fx '# pass 5' "$RUNNER_TEMP/rel.tap"
+          grep -Fx '# tests 6' "$RUNNER_TEMP/rel.tap"
+          grep -Fx '# pass 6' "$RUNNER_TEMP/rel.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/rel.tap"
           test "$(sha256sum "$ORESLANG_LLVM_COMPILER" | cut -d' ' -f1)" = "$ORESLANG_LLVM_COMPILER_SHA256"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
