@@ -1,0 +1,30 @@
+name: Wasm host continuation two-pool composition
+on:
+  pull_request:
+    paths: ['tests/pinned-continuation-pool-composition.mjs', '.github/workflows/pinned-continuation-pool-composition.yml', 'src/pinned-continuation-gate.mjs', 'src/multi-pool-reservation-ledger-v1.mjs']
+  push:
+    branches: [main]
+    paths: ['tests/pinned-continuation-pool-composition.mjs', '.github/workflows/pinned-continuation-pool-composition.yml', 'src/pinned-continuation-gate.mjs', 'src/multi-pool-reservation-ledger-v1.mjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  composition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Execute actual host ledgers and test adapter
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node tests/pinned-continuation-pool-composition.mjs | tee "$RUNNER_TEMP/receipt"
+          grep -F 'WASM_CONTINUATION_POOL_PASS ' "$RUNNER_TEMP/receipt"
+          git diff --exit-code HEAD --

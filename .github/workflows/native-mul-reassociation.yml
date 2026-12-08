@@ -1,0 +1,32 @@
+name: Actual Wasm checked multiplication reassociation
+on:
+  pull_request:
+    paths: ['src/**', 'scripts/**', 'tests/checked-mul-reassociation.mjs', '.github/workflows/native-mul-reassociation.yml']
+  push:
+    branches: [main]
+    paths: ['src/**', 'scripts/**', 'tests/checked-mul-reassociation.mjs', '.github/workflows/native-mul-reassociation.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
+      - name: Build pinned LLVM and run emitted Wasm
+        run: |
+          set -euo pipefail
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git init "$RUNNER_TEMP/llvm"
+          git -C "$RUNNER_TEMP/llvm" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-source.llvm.git 229747284517a4a64e70faf1d71062d14915b5ef
+          git -C "$RUNNER_TEMP/llvm" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/llvm" rev-parse HEAD)" = 229747284517a4a64e70faf1d71062d14915b5ef
+          test "$(git -C "$RUNNER_TEMP/llvm" rev-parse 'HEAD^{tree}')" = 036fe7408d888121030e3051a369bd47496b8b75
+          cmake -G Ninja -S "$RUNNER_TEMP/llvm" -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/build" --target oreslang-llvmc --parallel 2
+          ATTO_COMPILER="$RUNNER_TEMP/build/oreslang-llvmc" node tests/checked-mul-reassociation.mjs | tee "$RUNNER_TEMP/native.log"
+          grep -Fx 'WASM_MUL_REASSOCIATION_PASS cases=10 returns=5 traps=5 distinct=3' "$RUNNER_TEMP/native.log"
+          git diff --exit-code HEAD --

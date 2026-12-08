@@ -1,0 +1,23 @@
+name: Scoped owner pair host oracle
+on:
+  pull_request:
+    paths: ['aot-host/run/src/inverted_columns.rs', '.github/workflows/scoped-owner-pair-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-oracle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute standalone host tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          rustc --edition=2021 --test -D warnings aot-host/run/src/inverted_columns.rs -o "$RUNNER_TEMP/owner"
+          "$RUNNER_TEMP/owner"

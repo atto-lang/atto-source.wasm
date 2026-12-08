@@ -3,12 +3,13 @@
  * This is a lexical denial gate, not an aggregate parser or positive compiler.
  * The real backend must revalidate all source in its own lexer/type checker.
  */
+import {snapshotGuestBytes} from "./snapshot-guest-bytes.mjs";
 const MAX_COMMENT_NESTING = 64;
 const MAX_GENERIC_NESTING = 32;
 const MAX_TOKENS = 100_000;
 
 function tokenize(input) {
-  const text = new TextDecoder('utf-8', {fatal:true}).decode(input);
+  const text = new TextDecoder('utf-8', {fatal:true}).decode(snapshotGuestBytes(input,1024*1024));
   const tokens = [];
   const idStart = c => c !== undefined && /[A-Za-z_]/.test(c);
   const idPart = c => c !== undefined && /[A-Za-z0-9_]/.test(c);

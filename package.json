@@ -7,12 +7,32 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test tests/*.test.mjs src/*.test.mjs",
+    "compile:atto": "node scripts/compile-ores.mjs",
     "compile:ores": "node scripts/compile-ores.mjs",
     "run:guest": "node scripts/run-guest.mjs",
     "test:real-compiler": "node scripts/verify-real-compiler.mjs",
+    "test:real-pooled-actors": "node scripts/verify-real-source-pooled-actor.mjs",
+    "test:real-odb1-shr8": "node scripts/verify-odb1-shift8-real-wasm.mjs",
     "test:real-aot": "node scripts/verify-real-aot.mjs",
     "test:refinement-admission": "node tests/refinement-admission-delegated.mjs",
+    "test:mut-share": "ORESLANG_MUT_SHARE_PARITY_REQUIRED=1 node --test tests/rt-mut-share-source-parity.test.mjs",
+    "test:macro-wasm32": "ORESLANG_MACRO_WASM_PARITY_REQUIRED=1 node --test tests/macro-scalar-wasm32-parity.test.mjs",
+    "test:bool-wasm32": "ORESLANG_BOOL_WASM_PARITY_REQUIRED=1 node --test tests/boolean-source-parity-wasm32.test.mjs",
+    "test:portable-bounds-wasm32": "ATTO_BOUNDS_WASM_PARITY_REQUIRED=1 node --test tests/portable-bounds-wasm32.test.mjs",
+    "test:std-time-jspi": "node --test tests/stdlib-time-jspi.test.mjs",
+    "test:attached-struct-browser": "ATTO_STRUCT_BROWSER_REQUIRED=1 node --test tests/attached-struct-browser-compiler.test.mjs",
+    "test:pair-browser": "ATTO_PAIR_BROWSER_REQUIRED=1 node --test tests/pair-browser-compiler.test.mjs",
+    "test:byte-buffer-guest-v1": "node --test tests/byte-buffer-guest-v1-real.test.mjs",
+    "test:named-recursive-browser": "node scripts/named-recursive-browser-proof.mjs",
+    "test:formal-orders": "ORESLANG_FORMAL_ORDER_PARITY_REQUIRED=1 node --test tests/optional-formal-order-pinned-wasm.test.mjs",
+    "test:ownership-bang-wasm32": "ATTO_WASM_OWNERSHIP_BANG_REQUIRED=1 node --test tests/ownership-bang-wasm32-guest.test.mjs",
+    "test:platform-core-v1-guest": "ORESLANG_PLATFORM_CORE_V1_REQUIRED=1 node --test tests/platform-core-v1-source-guest.test.mjs",
+    "test:static-dispatch-wasm32": "ATTO_WASM_STATIC_AOT_REQUIRED=1 node --test tests/static-dispatch-llvm-wasm32-aot.test.mjs",
+    "test:real-tenant-vm": "node scripts/verify-real-tenant-vm-actors.mjs",
+    "test:real-negative-frontend": "ATTO_NATIVE_NEGATIVE_REQUIRED=1 node --test tests/native-frontend-negative-evidence.test.mjs",
+    "test:real-actor-guest-frames": "ATTO_REQUIRE_WASM_GUEST_FRAME=1 node --test tests/compiled-actor-guest-frame-m1.test.mjs",
+    "test:real-wasm-actor-recursion": "ATTO_REQUIRE_REAL_ACTOR_RECURSION=1 node --test tests/checked-recursive-actor-v1.test.mjs",
     "test:aggregate-real-guest": "node scripts/verify-real-aggregate-wasm32.mjs"
   }
 }

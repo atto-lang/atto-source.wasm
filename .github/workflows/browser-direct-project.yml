@@ -1,0 +1,50 @@
+name: Direct import project browser ABI
+on:
+  pull_request:
+    paths: ['src/canonical-browser-compiler.mjs','src/source-unicode-identifiers.mjs','tests/browser-direct-project.test.mjs','verification/formal/browser-project-frame-v1.smt2','.github/workflows/browser-direct-project.yml']
+  push:
+    branches: [main]
+    paths: ['src/canonical-browser-compiler.mjs','src/source-unicode-identifiers.mjs','tests/browser-direct-project.test.mjs','verification/formal/browser-project-frame-v1.smt2','.github/workflows/browser-direct-project.yml']
+permissions:
+  contents: read
+jobs:
+  direct-project:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Pinned public compiler, real guest and frame proof
+        run: |
+          set -euo pipefail
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git init "$RUNNER_TEMP/rs"
+          git -C "$RUNNER_TEMP/rs" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git ddab0949b576f08db8799d9aa33033adb5d1369d
+          git -C "$RUNNER_TEMP/rs" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/rs" rev-parse HEAD)" = ddab0949b576f08db8799d9aa33033adb5d1369d
+          test "$(git -C "$RUNNER_TEMP/rs" rev-parse 'HEAD^{tree}')" = 7ef2b4ecb185914fa2dc4e1f8b9116710de77d1c
+          rustup target add wasm32-unknown-unknown
+          cargo test --manifest-path "$RUNNER_TEMP/rs/Cargo.toml" --locked --test browser_project_v1
+          cargo build --manifest-path "$RUNNER_TEMP/rs/Cargo.toml" --locked --release --lib --target wasm32-unknown-unknown
+          export ATTO_BROWSER_COMPILER="$RUNNER_TEMP/rs/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
+          export ATTO_RUST_WASM_COMPILER="$ATTO_BROWSER_COMPILER"
+          export ATTO_BROWSER_COMPILER_SHA256="$(sha256sum "$ATTO_BROWSER_COMPILER" | cut -d' ' -f1)"
+          export ATTO_DIRECT_PROJECT_REQUIRED=1
+          node --test "$RUNNER_TEMP/rs/tests/browser_project_v1_wasm.test.mjs"
+          test "$(git hash-object verification/formal/browser-project-frame-v1.smt2)" = a59a786b3f8adddb5abed82a29be1588e2b6d0f0
+          if ! command -v z3; then sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3; fi
+          timeout 60 z3 -smt2 verification/formal/browser-project-frame-v1.smt2 | tee "$RUNNER_TEMP/project-smt.log"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/project-smt.log"
+          node --test --test-reporter=tap tests/browser-direct-project.test.mjs | tee "$RUNNER_TEMP/project.tap"
+          grep -F '"positives":138,"denials":13' "$RUNNER_TEMP/project.tap"
+          grep -Fx '# tests 1' "$RUNNER_TEMP/project.tap"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/project.tap"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/project.tap"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/project.tap"
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

@@ -1,0 +1,29 @@
+name: Wide pool concrete ledger parity
+on:
+  pull_request:
+    paths: ['src/multi-pool-reservation-ledger-v1.mjs', 'tests/wide-pool-ledger-parity.mjs', '.github/workflows/wide-pool-ledger-parity.yml']
+  push:
+    branches: [main]
+    paths: ['src/multi-pool-reservation-ledger-v1.mjs', 'tests/wide-pool-ledger-parity.mjs', '.github/workflows/wide-pool-ledger-parity.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual wide-pool ledger against independent accounting
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/multi-pool-reservation-ledger-v1.mjs)" = fc9709b260575562d2cc9aa76faaa6a2ce977043
+          test "$(git hash-object tests/wide-pool-ledger-parity.mjs)" = 01f367dfbd7b38f3cad9e2f8b44986688b4cc0da
+          node tests/wide-pool-ledger-parity.mjs
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
