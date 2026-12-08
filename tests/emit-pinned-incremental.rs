@@ -9,7 +9,7 @@ fn main(){
  let root=fs::read_to_string(fixtures.join("main.atto")).unwrap();
  let math=fs::read_to_string(fixtures.join("math.atto")).unwrap();
  let edit=fs::read_to_string(fixtures.join("math-edited.atto")).unwrap();
- let units=|m| [LinkUnit{path:"src/main.atto",package:"workspace:shop",source:root.as_str()},LinkUnit{path:"src/math.atto",package:"workspace:shop",source:m}];
+ let units=|m| [LinkUnit{path:"src/main.atto",package:"web.application",source:root.as_str()},LinkUnit{path:"src/math.atto",package:"web.application",source:m}];
  let mut cache=IncrementalCompiler::default();
  for (name,m) in [("cold",math.as_str()),("warm",math.as_str()),("edit",edit.as_str()),("rollback",math.as_str())]{
   let graph=units(m);let actual=cache.compile("src/main.atto",&graph).unwrap();
