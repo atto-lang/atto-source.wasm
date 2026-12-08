@@ -1,0 +1,42 @@
+name: Cleanup ordinal full-width SMT
+on:
+  pull_request:
+    paths: ['verification/formal/cleanup-ordinal-mask-v1.smt2','src/cleanup-capture-map.mjs','tests/cleanup-capture-map.test.mjs','.github/workflows/cleanup-ordinal-mask-smt.yml']
+  push:
+    branches: [main]
+    paths: ['verification/formal/cleanup-ordinal-mask-v1.smt2','src/cleanup-capture-map.mjs','tests/cleanup-capture-map.test.mjs','.github/workflows/cleanup-ordinal-mask-smt.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact model and oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/formal/cleanup-ordinal-mask-v1.smt2)" = 1eab54aa73bed6f1ade9a1dfe011c92517338795
+          test "$(git hash-object src/cleanup-capture-map.mjs)" = 62c9da9adaa8f56ab7987b39125443bbb2ce25f9
+          test "$(git hash-object tests/cleanup-capture-map.test.mjs)" = b90574b11b7bb84ce8c6c0512f01c331a11b18df
+          if ! command -v z3; then
+            timeout 180 sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+            timeout 180 sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends z3
+          fi
+          z3 --version
+          timeout 90 z3 -smt2 verification/formal/cleanup-ordinal-mask-v1.smt2 | tee "$RUNNER_TEMP/ordinal-smt.log"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/ordinal-smt.log"
+          node --test tests/cleanup-capture-map.test.mjs | tee "$RUNNER_TEMP/ordinal-oracle.log"
+          grep -F '{"comparisons":1253550,"invalid_count_controls":4,"claim":"HOST_HELPER_ONLY"}' "$RUNNER_TEMP/ordinal-oracle.log"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/ordinal-oracle.log"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/ordinal-oracle.log"
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'CLEANUP_ORDINAL_MASK_PASS unsat=5 sat=4 scope=ABSTRACT_AND_HOST_HELPER_ONLY'

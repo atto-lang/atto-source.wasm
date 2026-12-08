@@ -1,0 +1,43 @@
+name: Cleanup transition uniqueness and delegated receipt regression
+on:
+  pull_request:
+    paths: ['verification/formal/cleanup-ordinal-transition-uniqueness.smt2','scripts/delegated-index-v1.mjs','scripts/restricted-build-environment.mjs','tests/delegated-cfg-transport.test.mjs','.github/workflows/cleanup-transition-receipt.yml']
+  push:
+    branches: [main]
+    paths: ['verification/formal/cleanup-ordinal-transition-uniqueness.smt2','scripts/delegated-index-v1.mjs','scripts/restricted-build-environment.mjs','tests/delegated-cfg-transport.test.mjs','.github/workflows/cleanup-transition-receipt.yml']
+permissions:
+  contents: read
+jobs:
+  proof-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Check exact full-width proof and transport regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/formal/cleanup-ordinal-transition-uniqueness.smt2)" = 96978dd6e29953bd0e9eaa7cbd0a80b3b1a673a0
+          if ! command -v z3; then
+            timeout 180 sudo apt-get -o Acquire::Retries=1 update -qq
+            timeout 180 sudo apt-get -o Acquire::Retries=1 install -y --no-install-recommends z3
+          fi
+          timeout 90 z3 -smt2 verification/formal/cleanup-ordinal-transition-uniqueness.smt2 | tee "$RUNNER_TEMP/transition-smt.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/transition-smt.log"
+          node --test --test-reporter=tap tests/delegated-cfg-transport.test.mjs tests/cleanup-capture-map.test.mjs | tee "$RUNNER_TEMP/host.tap"
+          grep -Fx '# tests 4' "$RUNNER_TEMP/host.tap"
+          grep -Fx '# pass 4' "$RUNNER_TEMP/host.tap"
+          grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'CLEANUP_TRANSITION_UNIQUENESS_PASS unsat=6 sat=4 scope=ABSTRACT_ONLY'

@@ -109,3 +109,13 @@ test("must not mix experimental inverted MIR with checked-overflow witness", asy
   checkedOverflowOperation:"sadd",compilerSha256:"0".repeat(64)
  }),/experimental inverted i64 cannot combine with checked-overflow witness/);
 });
+
+
+test("inverted experiment cannot mix with current-main delegated metadata and operator profiles", async () => {
+ const example={compiler:"/not/a/compiler",source:"/not/a/source.atto",
+  output:"/not/a/result.wasm",experimentalInvertedI64:true,compilerSha256:"0".repeat(64)};
+ for(const incompatible of [{indexUnit:"unit"},{cfgUnit:"unit"},{operatorProfile:"canonical-i64-v5"}]){
+  await assert.rejects(compileOresToWasm({...example,...incompatible}),
+   /experimental inverted i64 cannot combine with delegated index, CFG or nonlegacy operator profile/);
+ }
+});

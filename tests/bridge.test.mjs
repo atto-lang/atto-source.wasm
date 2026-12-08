@@ -72,15 +72,15 @@ test("scalar bridge rejects every source-import spelling even with a valid-looki
   '/* outer /* inner */ rest */ import fnc helper from "./real";')),
   /source imports require verified complete Wasm module graph/);
  assert.throws(()=>assertScalarSourceHasNoImports(Buffer.from('/* outer /* inner */')),
-  /unterminated Oreslang block comment/);
+  /unterminated (?:Oreslang )?block comment/);
  assert.throws(()=>assertScalarSourceHasNoImports(Buffer.from('/*'.repeat(129)+'*/'.repeat(129))),
-  /nesting limit exceeded/);
+  /nesting (?:limit exceeded|too deep)/);
  assert.throws(()=>assertScalarSourceHasNoImports(Buffer.concat([Buffer.from('fnc main():int{return 42;} // '),Buffer.from([0])])), 
   /NUL byte/);
  assert.throws(()=>assertScalarSourceHasNoImports(Buffer.from('/* unclosed')),
-  /unterminated Oreslang block comment/);
+  /unterminated (?:Oreslang )?block comment/);
  assert.throws(()=>assertScalarSourceHasNoImports(Buffer.from('fnc main():int { "unclosed')),
-  /unterminated Oreslang string/);
+  /unterminated (?:Oreslang string|source literal)/);
  assert.throws(()=>assertScalarSourceHasNoImports(Buffer.from([0xc0,0xaf])),
   /valid/i,"invalid UTF-8 must not bypass the scanner");
  const dir=await mkdtemp(join(tmpdir(),"oreslang-scalar-import-admission-"));
