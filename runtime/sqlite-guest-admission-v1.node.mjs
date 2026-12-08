@@ -20,6 +20,14 @@ function noStart(bytes){
     pos+=size;
   }
 }
+// A Wasm-exported function has an exact engine-checked type, unlike a plain
+// JS function (which can adapt to an arbitrary imported signature).
+const TYPED_PUT=new WebAssembly.Module(Uint8Array.of(
+  0,97,115,109,1,0,0,0,
+  1,14,1,0x60,9,0x7f,0x7f,0x7f,0x7f,0x7f,0x7e,0x7f,0x7f,0x7f,1,0x7f,
+  2,12,1,4,104,111,115,116,3,112,117,116,0,0,
+  7,7,1,3,112,117,116,0,0
+));
 export function admitSqliteGuest(bytes,grant,expectedGrant,config){
   // Only a trusted dispatcher may call this function or retain its result.
   // The grant and config come from host policy, never from guest imports.
@@ -37,7 +45,8 @@ export function admitSqliteGuest(bytes,grant,expectedGrant,config){
   const capability=Object.freeze({});
   let invoke=null,port=null;
   // Engine link/initialization must succeed before opening any database.
-  const instance=new WebAssembly.Instance(module,{host:{memory,put:(...args)=>invoke?invoke(...args):Status.DENIED}});
+  const typed=new WebAssembly.Instance(TYPED_PUT,{host:{put:(...args)=>invoke?invoke(...args):Status.DENIED}}).exports.put;
+  const instance=new WebAssembly.Instance(module,{host:{memory,put:typed}});
   port=openSqlitePort({...config,capability});
   invoke=sqliteMutationImport(port,capability,memory);
   return Object.freeze({

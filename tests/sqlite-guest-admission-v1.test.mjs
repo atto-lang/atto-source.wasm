@@ -8,9 +8,9 @@ import {Status as S} from '../runtime/sqlite-mutation-port-v1.node.mjs';
 const tmp=mkdtempSync(join(tmpdir(),'atto-sqlite-admission-')),grant={},path=join(tmp,'db.sqlite');
 const config={path,owner:{tenant:1n,actor:2n,incarnation:1n,issuer:3n},maxOperations:2,maxBytes:8};
 const enc=new TextEncoder(),str=s=>[enc.encode(s).length,...enc.encode(s)],sec=(id,b)=>[id,b.length,...b];
-function fixture({name='put',start=false,min=1}={}){
+function fixture({name='put',start=false,min=1,expectedType=0x7e,resultType=0x7f}={}){
   return Uint8Array.from([0,97,115,109,1,0,0,0,
-    ...sec(1,[2,0x60,9,0x7f,0x7f,0x7f,0x7f,0x7f,0x7e,0x7f,0x7f,0x7f,1,0x7f,0x60,0,0]),
+    ...sec(1,[2,0x60,9,0x7f,0x7f,0x7f,0x7f,0x7f,expectedType,0x7f,0x7f,0x7f,1,resultType,0x60,0,0]),
     ...sec(2,[2,...str('host'),...str(name),0,0,...str('host'),...str('memory'),2,0,min]),
     ...sec(3,[2,0,1]),...sec(7,[1,...str('run'),0,1]),
     ...(start?sec(8,[2]):[]),
@@ -24,6 +24,8 @@ try{
  deny(fixture({name:'other'}),grant,/import profile mismatch/);
  deny(fixture({start:true}),grant,/start section forbidden/);
  deny(fixture({min:3}),grant,WebAssembly.LinkError);
+ deny(fixture({expectedType:0x7f}),grant,WebAssembly.LinkError);
+ deny(fixture({resultType:0x7e}),grant,WebAssembly.LinkError);
  deny(new Uint8Array((1<<20)+1),grant,/module budget/);
  const guest=admitSqliteGuest(fixture(),grant,grant,config);
  const run=guest.instance.exports.run,b=new Uint8Array(guest.memory.buffer),args=[0,1,4,40,1,0n,50,1,64];
