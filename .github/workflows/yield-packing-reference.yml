@@ -1,0 +1,27 @@
+name: Yield packing reference (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/yield-packing.*'
+      - '.github/workflows/yield-packing-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and run actual reference Wasm
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 3; do
+            clang --target=wasm32 -O"$opt" -Wall -Wextra -Werror -fno-builtin -nostdlib -Wl,--no-entry -Wl,--export-memory verification/yield-packing.c -o /tmp/yield-packing.wasm
+            node verification/yield-packing.mjs /tmp/yield-packing.wasm | grep -Fx 'PASS masks=65536 pairs=65536 denials=196098'
+          done
