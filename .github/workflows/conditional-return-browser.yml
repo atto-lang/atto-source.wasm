@@ -1,0 +1,19 @@
+name: Conditional return browser compiler parity
+on:
+  pull_request:
+    paths: ['tests/conditional-return-browser-abi.test.mjs','tests/fixtures/scoped-settlement-truth-table.atto','tests/fixtures/conditional-return-selector-corpus.mjs','tests/fixtures/conditional-return-selector-corpus.test.mjs','src/canonical-browser-compiler.mjs','ci/verify-conditional-return-browser.sh','.github/workflows/conditional-return-browser.yml']
+  push:
+    branches: [main]
+    paths: ['tests/conditional-return-browser-abi.test.mjs','tests/fixtures/scoped-settlement-truth-table.atto','tests/fixtures/conditional-return-selector-corpus.mjs','tests/fixtures/conditional-return-selector-corpus.test.mjs','src/canonical-browser-compiler.mjs','ci/verify-conditional-return-browser.sh','.github/workflows/conditional-return-browser.yml']
+permissions:
+  contents: read
+jobs:
+  real-browser-compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build compiler to Wasm and execute common corpus
+        run: bash ci/verify-conditional-return-browser.sh

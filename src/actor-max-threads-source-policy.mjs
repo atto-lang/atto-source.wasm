@@ -1,3 +1,5 @@
+import {types} from "node:util";
+const trustedIsProxy=types.isProxy, trustedIsBytes=types.isUint8Array, trustedApply=Reflect.apply;
 /**
  * Capability-free source preflight for the scalar-only Wasm compiler bridge.
  * No source actors or reactor threads are currently available to a Wasm guest.
@@ -15,18 +17,19 @@ const sharedLength = typeof SharedArrayBuffer === "function"
   ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype,"byteLength").get : null;
 
 export function rejectUnsupportedActorThreadSource(snapshot) {
-  if (!(snapshot instanceof Uint8Array))
+  if (trustedIsProxy(snapshot)) throw new TypeError("WASM source preflight rejects Proxy byte views");
+  if (!trustedIsBytes(snapshot))
     throw new TypeError("source preflight requires immutable snapshot bytes");
   // Apply the same 1 MiB byte cap as the scalar compiler frontends before
   // allocating a decoded copy or scanning long, token-free comment payloads.
   let length, backing;
-  try { length = actualByteLength.call(snapshot); backing = actualBuffer.call(snapshot); }
+  try { length = trustedApply(actualByteLength,snapshot,[]); backing = trustedApply(actualBuffer,snapshot,[]); }
   catch { throw new TypeError("source preflight requires genuine Uint8Array bytes"); }
   if (length > 1_048_576)
     throw Error("WASM source preflight exceeds 1 MiB byte budget");
   if (sharedLength) {
     let shared = false;
-    try { sharedLength.call(backing); shared = true; } catch {}
+    try { trustedApply(sharedLength,backing,[]); shared = true; } catch {}
     if (shared) throw Error("WASM source preflight refuses shared source backing");
   }
   const source = decoder.decode(snapshot);
@@ -86,11 +89,26 @@ export function rejectUnsupportedActorThreadSource(snapshot) {
   // boundary; plain identifiers and property references must remain valid.
   const supervisorModifiers = new Set([
     "pub", "private", "shared", "untrusted", "serial", "abstract",
-    "transform", "pipe", "http", "tcp", "websocket", "stream", "unary"
+    "transform", "pipe", "http", "tcp", "ws", "websocket", "stream", "unary", "internal", "external", "suspends", "susp"
   ]);
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i] === "@" && tokens[i+1] === "ActorMaxThreads")
       throw Error("WASM source actor @ActorMaxThreads unsupported: no guest actor scheduler");
+    if (tokens[i] === "@" &&
+        ["actor_schedule", "ActorSchedule"].includes(tokens[i+1]))
+      throw Error("WASM source actor scheduling unsupported: no guest elastic actor scheduler");
+    // A standalone actor spawn cannot enter the scalar-only delegate even
+    // without a source actor declaration (e.g. imported actor types). This
+    // also fences the grouped with { schedule/resources/init } surface,
+    // including empty blocks, qualified names and generic actor types.
+    // Ordinary property calls (process.spawn(...)), identifiers and inert
+    // source text remain outside this actor-keyword admission gate.
+    if (tokens[i] === "spawn" && tokens[i-1] !== "." &&
+        tokens[i+1] && (/^[\p{ID_Start}_]/u.test(tokens[i+1]) || /^[\uD800-\uDBFF]/.test(tokens[i+1])))
+      throw Error("WASM source actor scheduling unsupported: actor spawn options and guest actor execution require typed lowering");
+    // A spawn-time policy must not be dropped by a scalar-only delegate.
+    if (tokens[i] === "with" && tokens[i+1] === "schedule" && tokens[i+2] === "(")
+      throw Error("WASM source actor scheduling unsupported: no guest elastic actor scheduler");
     if (tokens[i] === "define") {
       // Visibility modifiers may precede the reserved actor-thread enum.
       let j = i + 1;
@@ -117,9 +135,29 @@ export function rejectUnsupportedActorThreadSource(snapshot) {
     // Actor declarations cannot enter a scalar-only guest through modifiers.
     if (tokens[i] === "define") {
       let j = i + 1;
-      while (j < tokens.length && supervisorModifiers.has(tokens[j])) j++;
-      if (tokens[j] === "actor" || tokens[j] === "isoactor")
+      let isHttpTransport = false;
+      while (j < tokens.length && supervisorModifiers.has(tokens[j])) {
+        if (tokens[j] === "http") isHttpTransport = true;
+        j++;
+      }
+      if (tokens[j] === "actor" || tokens[j] === "isoactor") {
+        if (isHttpTransport)
+          throw Error("WASM source actor execution unsupported: no guest actor scheduler; HTTP_ACTOR_BACKEND_UNSUPPORTED: missing HTTP request/message lifetime and physical shutdown lowering");
         throw Error("WASM source actor execution unsupported: no guest actor scheduler");
+      }
+    }
+    // These nominal declaration families require separate CONTROL, actor
+    // activation. Ordinary enum declarations remain compiler-owned; only
+    // the reserved MaxActorThreads enum is denied by this actor policy.
+    // Do not mistake contextual identifiers
+    // or ordinary scalar calls for declarations.
+    if(tokens[i]==="define") {
+      let j=i+1;
+      while(j<tokens.length && supervisorModifiers.has(tokens[j]))j++;
+      const kind=tokens[j], next=tokens[j+1];
+      const unsupported=kind==="proxy"&&next==="actor"?"proxy actor":
+        ["grain","scheduler","mailman","protocol","service"].includes(kind)?kind:null;
+      if(unsupported)throw Error("WASM DECL_KIND_UNSUPPORTED: "+unsupported+" requires verified nominal identity/ownership lowering");
     }
     // The Java frontend also accepts bare "actor A1 as ... end",
     // "actor fnc ..." and "fnc actor ..." declaration families.

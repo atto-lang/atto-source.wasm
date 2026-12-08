@@ -11,10 +11,10 @@ const record=()=>({
 });
 
 test("state-region data descriptor snapshot never invokes Proxy get traps",()=>{
- const input=record();let gets=0,descriptors=0;
+ const input=record();let gets=0,descriptors=[];
  const proxy=new Proxy(input,{
   get(_target,key){gets++;return key==="regionBinding"?" ":undefined;},
-  getOwnPropertyDescriptor(target,key){descriptors++;
+  getOwnPropertyDescriptor(target,key){descriptors.push(key);
    return Reflect.getOwnPropertyDescriptor(target,key);
   }
  });
@@ -23,7 +23,7 @@ test("state-region data descriptor snapshot never invokes Proxy get traps",()=>{
  assert.equal(out.loanId,17);
  assert.equal(Object.isFrozen(out),true);
  assert.equal(gets,0);
- assert.equal(descriptors,14); // 8 required fields and 6 forbidden-authority checks.
+ assert.deepEqual(descriptors,[...Reflect.ownKeys(input), "regionId", "regionGeneration", "runtimeDomain", "executionId", "executionSlot", "executionGeneration"]);
 });
 
 test("changing get traps cannot forge matching borrow/release physical authority",()=>{
@@ -40,4 +40,15 @@ test("changing get traps cannot forge matching borrow/release physical authority
   get(){throw Error("untrusted accessor");}
  });
  assert.throws(()=>stateRegionRequirement(bad),/accessor forbidden/);
+});
+
+
+test("hidden configurable physical authority cannot bypass the ownKeys scan",()=>{
+ const input={...record(),executionId:42};let gets=0;
+ const proxy=new Proxy(input,{
+  ownKeys(target){return Reflect.ownKeys(target).filter(key=>key!=="executionId");},
+  get(){gets++;throw Error("untrusted get trap");}
+ });
+ assert.throws(()=>stateRegionRequirement(proxy),/must not contain executionId/);
+ assert.equal(gets,0);
 });

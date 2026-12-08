@@ -1,0 +1,50 @@
+name: Canonical profiling policy actual Wasm guests
+on:
+  pull_request:
+    paths:
+      - 'core/perf_policy.atto'
+      - 'tests/perf_policy_guest.test.mjs'
+      - 'tests/fixtures/perf-policy-v1/**'
+      - 'scripts/compile-ores.mjs'
+      - '.github/workflows/perf-policy-wasm-guest.yml'
+permissions:
+  contents: read
+jobs:
+  native-compiler-to-wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse 'HEAD^{tree}'
+          git diff --exit-code HEAD
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Build pinned public LLVM compiler without cross-org credentials
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          git init "$RUNNER_TEMP/atto-llvm"
+          git -C "$RUNNER_TEMP/atto-llvm" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git 05a09fc1f66b26ce890e14dd85369ed4e289c989
+          git -C "$RUNNER_TEMP/atto-llvm" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/atto-llvm" rev-parse HEAD)" = "05a09fc1f66b26ce890e14dd85369ed4e289c989"
+          test "$(git -C "$RUNNER_TEMP/atto-llvm" rev-parse 'HEAD^{tree}')" = "ac9083bd212aa2e000d0715c4dab6b80a5f4b22b"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
+          cmake -G Ninja -S "$RUNNER_TEMP/atto-llvm" -B "$RUNNER_TEMP/atto-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/atto-build" --target oreslang-llvmc --parallel 2
+      - name: Execute all 53 actual Wasm policy guests
+        run: |
+          set -euo pipefail
+          export ORESLANG_LLVM_COMPILER="$RUNNER_TEMP/atto-build/oreslang-llvmc"
+          export ORESLANG_LLVM_COMPILER_SHA256="$(sha256sum "$ORESLANG_LLVM_COMPILER" | cut -d' ' -f1)"
+          export ORESLANG_REQUIRE_REAL_COMPILER=1
+          node --test tests/perf_policy_guest.test.mjs

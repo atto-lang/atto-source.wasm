@@ -70,8 +70,10 @@ export function stateRegionRequirement(record) {
     "regionId", "regionGeneration", "runtimeDomain", "executionId",
     "executionSlot", "executionGeneration"
   ];
+  // A Proxy can hide a configurable forbidden key from ownKeys. Probe each
+  // physical authority descriptor explicitly; do not perform property gets.
   for (const name of forbidden) {
-    if (Object.hasOwn(record, name)) {
+    if (Object.getOwnPropertyDescriptor(record, name)) {
       throw new TypeError("compile-time requirement must not contain " + name);
     }
   }

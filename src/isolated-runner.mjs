@@ -2,11 +2,21 @@ import {Worker} from "node:worker_threads";
 import {createHash} from "node:crypto";
 import {snapshotGuestBytes} from "./snapshot-guest-bytes.mjs";
 import {validateCoreOptions} from "./validate-core-options.mjs";
+import {admitSharedReactorOptions} from "./shared-reactor-policy.mjs";
+import {confirmWorkerTermination} from "./worker-termination-confirmation.mjs";
 
 // Module-local admission quota. A service with multiple Node processes must
 // also enforce an aggregate per-tenant/process-level limit at its broker.
 const MAX_ACTIVE_GUEST_WORKERS = 4;
 let activeGuestWorkers = 0;
+
+// Unconfirmed physical retirement is not an ordinary guest failure.
+export class GuestWorkerRetirementUnconfirmed extends Error {
+  constructor(cause) {
+    super("guest worker termination failed: " + String(cause?.message || cause), {cause});
+    this.name = "GuestWorkerRetirementUnconfirmed";
+  }
+}
 
 /**
  * Run a zero-import ()->i64 guest in a disposable worker.
@@ -20,8 +30,10 @@ export async function runIsolatedCoreGuest(input, options = {}) {
   // Preserve the newer namespace lifecycle and physical worker restrictions.
   const clean = validateCoreOptions(options, [
     "expectedSha256", "entry", "maxMemoryPages", "maxModuleBytes",
-    "timeoutMs", "namespaceBindings", "threadPolicy"
+    "timeoutMs", "namespaceBindings", "threadPolicy",
+    "schedulerMode", "schedulerWorkers", "schedulerWorkersMax"
   ]);
+  admitSharedReactorOptions(clean);
   const expectedSha256 = clean.expectedSha256;
   const entry = clean.entry === undefined ? "main" : clean.entry;
   const maxMemoryPages = clean.maxMemoryPages === undefined ? 2 : clean.maxMemoryPages;
@@ -63,6 +75,8 @@ export async function runIsolatedCoreGuest(input, options = {}) {
   // even when this API is invoked without an external expectedSha256 pin.
   const submittedSha256 = createHash("sha256").update(bytes).digest("hex");
   activeGuestWorkers++;
+  // Never return credit while physical termination is uncertain.
+  let workerMayBeRunning = false;
   try {
     return await new Promise((resolve, reject) => {
       let worker;
@@ -78,9 +92,12 @@ export async function runIsolatedCoreGuest(input, options = {}) {
           reject(error || Error("guest worker was not created"));
           return;
         }
-        Promise.resolve().then(() => worker.terminate()).then(
+        Promise.resolve().then(() => confirmWorkerTermination(worker, () => {
+          if (worker.threadId !== -1) throw new Error("physical worker exit not confirmed");
+          workerMayBeRunning = false;
+        })).then(
           () => error ? reject(error) : resolve(payload),
-          e => reject(new Error("guest worker termination failed: " + String(e?.message || e)))
+          e => reject(new GuestWorkerRetirementUnconfirmed(e))
         );
       };
       try {
@@ -93,6 +110,7 @@ export async function runIsolatedCoreGuest(input, options = {}) {
           workerData: {bytes, options: {expectedSha256, entry, maxMemoryPages, maxModuleBytes, threadPolicy}},
           resourceLimits: {maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 8}
         });
+        workerMayBeRunning = true;
         timer = setTimeout(() => finish(new Error("guest execution deadline exceeded")), timeoutMs);
         worker.once("message", message => {
           if (!message || message.ok !== true) {
@@ -126,6 +144,6 @@ export async function runIsolatedCoreGuest(input, options = {}) {
       }
     });
   } finally {
-    activeGuestWorkers--;
+    if (!workerMayBeRunning) activeGuestWorkers--;
   }
 }

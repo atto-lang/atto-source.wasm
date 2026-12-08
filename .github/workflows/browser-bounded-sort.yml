@@ -1,0 +1,44 @@
+name: Browser bounded integer and Boolean sorting
+on:
+  pull_request:
+    paths: ['scripts/verify-bounded-sort-wasm.mjs','scripts/verify-bounded-boolean-sort-wasm.mjs','.github/workflows/browser-bounded-sort.yml']
+  push:
+    branches: [main]
+    paths: ['scripts/verify-bounded-sort-wasm.mjs','scripts/verify-bounded-boolean-sort-wasm.mjs','.github/workflows/browser-bounded-sort.yml']
+permissions:
+  contents: read
+jobs:
+  actual-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Exact public compiler and fixture sources
+        run: |
+          set -euo pipefail
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export GIT_TERMINAL_PROMPT=0
+          git init "$RUNNER_TEMP/rs"
+          git -C "$RUNNER_TEMP/rs" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git 912c33a0165107b6c392d74a6a6137bd0a1863b0
+          git -C "$RUNNER_TEMP/rs" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/rs" rev-parse 'HEAD^{tree}')" = 14c619aee865f6e4306499844b5c7754bef43ab1
+          git init "$RUNNER_TEMP/fixtures"
+          git -C "$RUNNER_TEMP/fixtures" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 94d2c76faa04183e686e1e78388e084fdaaa0351
+          git -C "$RUNNER_TEMP/fixtures" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/fixtures" rev-parse 'HEAD^{tree}')" = 2dde53cfc74e7b61713d6cec26bc33052d9f0627
+          rustup target add wasm32-unknown-unknown
+          cargo build --manifest-path "$RUNNER_TEMP/rs/Cargo.toml" --locked --release --lib --target wasm32-unknown-unknown
+          compiler="$RUNNER_TEMP/rs/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
+          digest="$(sha256sum "$compiler" | cut -d' ' -f1)"
+          echo "COMPILER_SHA256=$digest"
+          node scripts/verify-bounded-sort-wasm.mjs "$compiler" "$RUNNER_TEMP/fixtures/fixtures/natural-sort-v1" "$digest"
+          node scripts/verify-bounded-boolean-sort-wasm.mjs "$compiler" "$RUNNER_TEMP/fixtures/fixtures/natural-sort-v1" "$digest"
+          test "$(sha256sum "$compiler" | cut -d' ' -f1)" = "$digest"
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

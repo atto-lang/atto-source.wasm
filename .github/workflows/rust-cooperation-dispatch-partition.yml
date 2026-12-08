@@ -1,0 +1,33 @@
+name: Rust host cooperation partition parity
+on:
+  pull_request:
+    paths:
+      - 'aot-host/run/src/amortized_cooperation.rs'
+      - '.github/workflows/rust-cooperation-dispatch-partition.yml'
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Actual Rust helper debug and optimized tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          rustc --version
+          for opt in 0 2; do
+            rustc --edition=2021 --test -D warnings -C overflow-checks=yes -C opt-level="$opt" aot-host/run/src/amortized_cooperation.rs -o "$RUNNER_TEMP/coop"
+            "$RUNNER_TEMP/coop" --nocapture | tee "$RUNNER_TEMP/result-$opt"
+            grep -F 'WASM_HOST_PARTITION_PARITY_PASS cases=16256 transitions=18726912' "$RUNNER_TEMP/result-$opt"
+            grep -F '4 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/result-$opt"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
