@@ -12,6 +12,18 @@ fn main(){
  let units=|m| [LinkUnit{path:"src/main.atto",package:"web.application",source:root.as_str()},LinkUnit{path:"src/math.atto",package:"web.application",source:m}];
  let mut cache=IncrementalCompiler::default();
  for (name,m) in [("cold",math.as_str()),("warm",math.as_str()),("edit",edit.as_str()),("rollback",math.as_str())]{
+  if name=="rollback" {
+   // A malformed staged import header must fail before artifact admission.
+   // This is an actual failed compiler transaction, not just returning to an old input.
+   let bad=units("import module");
+   let cold_error=compile_linked("src/main.atto",&bad).unwrap_err();
+   let before=(cache.len(),cache.retained_bytes(),cache.stats().hits,cache.stats().misses,cache.stats().evictions);
+   let checks=cache.graph_validations();
+   assert_eq!(cache.compile("src/main.atto",&bad).unwrap_err(),cold_error);
+   assert_eq!((cache.len(),cache.retained_bytes(),cache.stats().hits,cache.stats().misses,cache.stats().evictions),before);
+   assert_eq!(cache.graph_validations(),checks+1);
+   println!("ACTUAL_FAILED_REFRESH retained_entries_and_bytes_unchanged=1 cold_diagnostic_equal=1");
+  }
   let graph=units(m);let actual=cache.compile("src/main.atto",&graph).unwrap();
   assert_eq!(actual,compile_linked("src/main.atto",&graph).unwrap());
   fs::write(out.join(format!("{name}.wasm")),actual).unwrap();
