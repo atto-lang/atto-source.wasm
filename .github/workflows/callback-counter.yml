@@ -1,0 +1,27 @@
+name: Callback provenance numeric bounds
+on:
+  pull_request:
+    paths:
+      - 'src/execution-callback-context.mjs'
+      - 'tests/*callback*.mjs'
+      - 'formal/callback-counter.smt2'
+      - '.github/workflows/callback-counter.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  provenance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head host provenance regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          node --test tests/execution-callback-context.test.mjs tests/callback-provenance-adversarial.test.mjs tests/callback-counter.test.mjs
