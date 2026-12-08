@@ -1,0 +1,22 @@
+name: Actual pool slot permutation
+on:
+  pull_request:
+    paths: ['tests/pool-slot-permutation-v1.mjs', 'src/multi-pool-reservation-ledger-v1.mjs', '.github/workflows/pool-slot-permutation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run actual ledger permutation histories
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/pool-slot-permutation-v1.mjs)" = b12ac48b999d5569ab54e6154d7016ee76ed43aa
+          test "$(git hash-object src/multi-pool-reservation-ledger-v1.mjs)" = fc9709b260575562d2cc9aa76faaa6a2ce977043
+          node tests/pool-slot-permutation-v1.mjs

@@ -1,0 +1,32 @@
+name: Wasm pinned continuation active mutation gate
+on:
+  pull_request:
+    paths: ['verification/pinned_continuation_identity_mutations.py', '.github/workflows/pinned-continuation-identity-mutations.yml', 'tests/pinned-continuation-identity-refinement.mjs', 'src/pinned-continuation-gate.mjs']
+  push:
+    branches: [main]
+    paths: ['verification/pinned_continuation_identity_mutations.py', '.github/workflows/pinned-continuation-identity-mutations.yml', 'tests/pinned-continuation-identity-refinement.mjs', 'src/pinned-continuation-gate.mjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mutants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify actual gate oracle with active mutations
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          python3 verification/pinned_continuation_identity_mutations.py | tee "$RUNNER_TEMP/mutants"
+          grep -Fx 'WASM_PINNED_MUTATION_PASS mutants=4' "$RUNNER_TEMP/mutants"
+          python3 -O verification/pinned_continuation_identity_mutations.py | tee "$RUNNER_TEMP/mutants-opt"
+          diff -u "$RUNNER_TEMP/mutants" "$RUNNER_TEMP/mutants-opt"
+          git diff --exit-code HEAD --

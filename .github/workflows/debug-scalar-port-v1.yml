@@ -1,0 +1,48 @@
+name: Debug scalar port (Wasm host boundary only)
+on:
+  push:
+    paths:
+      - 'src/debug-scalar-port-v1.node.mjs'
+      - 'src/debug-import-signature-v1.mjs'
+      - 'tests/debug-import-signature-v1.test.mjs'
+      - 'tests/debug*scalar*port*v1*'
+      - 'tests/run_debug_scalar_port_v1.sh'
+      - '.github/workflows/debug-scalar-port-v1.yml'
+  pull_request:
+    paths:
+      - 'src/debug-scalar-port-v1.node.mjs'
+      - 'src/debug-import-signature-v1.mjs'
+      - 'tests/debug-import-signature-v1.test.mjs'
+      - 'tests/debug*scalar*port*v1*'
+      - 'tests/run_debug_scalar_port_v1.sh'
+      - '.github/workflows/debug-scalar-port-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install explicit wasm32 toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang-18 lld-18
+          test -x /usr/lib/llvm-18/bin/clang
+          test -x /usr/lib/llvm-18/bin/wasm-ld
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Record tree and toolchain
+        run: |
+          git rev-parse HEAD HEAD^{tree}
+          clang --version
+          wasm-ld --version
+          node --version
+      - name: Execute ABI and start-section admission regressions
+        run: node --test tests/debug-import-signature-v1.test.mjs
+      - name: Execute real wasm32 O0 and O2 boundary tests
+        run: bash tests/run_debug_scalar_port_v1.sh

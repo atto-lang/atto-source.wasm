@@ -8,7 +8,9 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTRACT = ROOT / "contracts/v1/CALLBACK_DISPATCH_AND_PREEMPTION_V1.md"
+# Preserve the pinned historical extension independently of the current
+# no-Zalgo contract. This verifies target-only contract integrity, not guest parity.
+CONTRACT = ROOT / "contracts/v1/CALLBACK_EXECUTION_CONTEXT_AND_TRACING_V1.md"
 VECTORS = ROOT / "contracts/v1/execution-context-callbacks-v1.json"
 
 EXPECTED_CONTRACT_BLOB = "8ba1a0d943ba5643207b0bf1a62b48d15945d7c7"
@@ -178,7 +180,7 @@ def main() -> None:
     )
 
     print(
-        "EXECUTION_CONTEXT_CALLBACK_PARITY_V1_PASS "
+        "EXECUTION_CONTEXT_CALLBACK_CONTRACT_INTEGRITY_PASS "
         f"cases={len(cases)} contract={EXPECTED_CONTRACT_BLOB} "
         f"vectors={EXPECTED_VECTOR_BLOB}"
     )

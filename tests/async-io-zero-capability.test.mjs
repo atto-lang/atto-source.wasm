@@ -74,11 +74,11 @@ test("guest worker instantiates with an empty import object", async () => {
 
 test("isolated execution refuses unsupported profiles rather than silently running scalar fallback", async () => {
   for (const [options, diagnostic] of [
-    [{ioMode: "blocking"}, /refuses legacy\/blocking host I\/O/],
-    [{guestNetworkIo: true}, /guest NIO is not implemented/],
-    [{nioReactors: 1}, /reactor threads are unsupported/],
-    [{actorPhysicalTurns: 1}, /physical source actor execution is unsupported/],
-    [{hardRealtime: true}, /hard-real-time scheduling is unsupported/],
+    [{ioMode: "blocking"}, /unsupported zero-capability guest option: ioMode/],
+    [{guestNetworkIo: true}, /unsupported zero-capability guest option: guestNetworkIo/],
+    [{nioReactors: 1}, /unsupported zero-capability guest option: nioReactors/],
+    [{actorPhysicalTurns: 1}, /unsupported zero-capability guest option: actorPhysicalTurns/],
+    [{hardRealtime: true}, /unsupported zero-capability guest option: hardRealtime/],
   ]) {
     await assert.rejects(runIsolatedCoreGuest(PURE_CORE, options), diagnostic);
     // Reject before touching malformed bytes as well as valid bytes.

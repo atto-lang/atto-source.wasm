@@ -1,0 +1,44 @@
+name: Physical reservation abstract accounting
+on:
+  pull_request:
+    paths:
+      - 'verification/formal/physical-reservation-accounting-v1.smt2'
+      - 'src/physical-reservation-ledger-v1.mjs'
+      - '.github/workflows/physical-reservation-accounting.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'verification/formal/physical-reservation-accounting-v1.smt2'
+      - 'src/physical-reservation-ledger-v1.mjs'
+      - '.github/workflows/physical-reservation-accounting.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Execute exact sequential accounting model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/physical-reservation-ledger-v1.mjs)" = 63202a8c7c57f79ebe45d4d5d8ee67fd2f805527
+          test "$(git hash-object verification/formal/physical-reservation-accounting-v1.smt2)" = 3c5771da1635bf517fe3e000beb6f074f5205a60
+          if ! command -v z3; then
+            timeout 180 sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+            timeout 180 sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends z3
+          fi
+          z3 --version
+          actual="$(timeout 45 z3 -smt2 verification/formal/physical-reservation-accounting-v1.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          echo 'PHYSICAL_RESERVATION_ACCOUNTING_ABSTRACT_PASS unsat=6 sat=4 physical_release=NOT_OBSERVED'
+          git diff --exit-code HEAD
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
