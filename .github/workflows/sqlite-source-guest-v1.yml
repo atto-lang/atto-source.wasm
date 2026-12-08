@@ -1,0 +1,33 @@
+name: WASM SQLite source-compiled guest interoperability
+on:
+  pull_request:
+    paths:
+      - 'runtime/sqlite-mutation-port-v1.node.mjs'
+      - 'runtime/sqlite-guest-admission-v1.node.mjs'
+      - '.github/workflows/sqlite-source-guest-v1.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: atto-lang/atto-source.rs
+          ref: 6f3bed07f980fc7a85e44dad3f9db0d237a7f3de
+          path: .sqlite-compiler
+          persist-credentials: false
+      - name: Build pinned attoc and execute generated WASM with this host
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git -C .sqlite-compiler rev-parse HEAD)" = "6f3bed07f980fc7a85e44dad3f9db0d237a7f3de"
+          cargo build --manifest-path .sqlite-compiler/Cargo.toml --bin attoc
+          node .sqlite-compiler/verification/sqlite-compiled-guest-v1.mjs .sqlite-compiler/target/debug/attoc . .sqlite-compiler/tests/fixtures/sqlite-mutation-guest-v1.atto

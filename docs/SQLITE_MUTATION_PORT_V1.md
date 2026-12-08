@@ -9,3 +9,7 @@ Shared direct native C / Node mutation differential from JS 1ce05a1dbed48def5977
 Shared dispatcher admission profile from JS e12b2860f57c5cab943afe8d722a85411f140eee: grant and module/link admission precede DB claim; reject start, bound module bytes and private imported memory, revoke import before closing. Narrow fixture ABI, not compiler lowering, signature validation or full sandbox.
 
 Typed Wasm trampoline enforces exact function signature at engine link before opening SQLite, including incompatible i64 revision and return types. General sandbox and compiler lowering remain pending.
+
+## Source-compiled interoperability
+
+An explicit workflow consumes public Rust #1630 at 6f3bed07f980fc7a85e44dad3f9db0d237a7f3de and executes its actual source-generated SQLite WASM fixtures against this repository's host port. The pinned restricted emitter supports immutable constants and a signed i64 revision runtime parameter. Host blobs are unchanged and identical to the previously tested Node provider. This is producer/consumer interoperability, not the WASM repository's own compiler lowering. Full pinned attoc build and new workflow execution remain separate qualification requirements.
