@@ -1,0 +1,28 @@
+name: SSA leaf Wasm reference (not production parity)
+on:
+  pull_request:
+    paths:
+      - 'tests/ssa_leaf_wasm_reference.mjs'
+      - '.github/workflows/ssa-leaf-wasm-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute binary reference on exact candidate
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_leaf_wasm_reference.mjs)" = eeb0fd18ffda99af3b9fdc348b7ecd4d01428462
+          node --version
+          test "$(node tests/ssa_leaf_wasm_reference.mjs)" = '{"cases":142,"wasmCalls":2272,"bytes":20576,"branchDetected":116,"branchEqual":26,"phiDetected":120,"phiEqual":22,"malformedRejected":8}'
+          echo 'SSA_WASM_REFERENCE_PASS not production compiler parity'
