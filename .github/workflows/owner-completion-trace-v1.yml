@@ -1,0 +1,33 @@
+name: Canonical owner completion trace v1
+on:
+  pull_request:
+    paths:
+      - 'verification/owner-completion-serialized/**'
+      - '.github/workflows/owner-completion-trace-v1.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head canonical and inherited traces
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          args=()
+          rustup target add --toolchain stable wasm32-unknown-unknown
+          rustc +stable --edition=2021 --crate-type=cdylib -D warnings -C opt-level=3 -C panic=abort --target wasm32-unknown-unknown verification/owner-completion-serialized/owner-completion-wasm.rs -o "$RUNNER_TEMP/pump.wasm"
+          args=("$RUNNER_TEMP/pump.wasm")
+          node verification/owner-completion-serialized/test.mjs "${args[@]}"
+          node verification/owner-completion-serialized/differential.mjs "${args[@]}"
+          node verification/owner-completion-serialized/canonical-trace.mjs "${args[@]}" | tee "$RUNNER_TEMP/result"
+          grep -Fx 'ATTO_OWNER_TRACE_V1_PASS engine=js decisions=65536 digest=58e4eb32c7fc0937' "$RUNNER_TEMP/result"
+          grep -Fx 'ATTO_OWNER_TRACE_V1_PASS engine=wasm decisions=65536 digest=58e4eb32c7fc0937' "$RUNNER_TEMP/result"
+          git diff --exit-code HEAD --
