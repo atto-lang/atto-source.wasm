@@ -2,6 +2,7 @@ name: SSA leaf Wasm reference (not production parity)
 on:
   pull_request:
     paths:
+      - 'tests/ssa_phi_constants_reference.py'
       - 'tests/ssa_cyclic_phi_reference.py'
       - 'tests/ssa_transaction_reference/**'
       - 'tests/ssa_muldiv_reference.py'
@@ -27,6 +28,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_phi_constants_reference.py)" = 3d3f3a22f6ef0d4c481293d49ed7355b266ae9ab
+          python3 tests/ssa_phi_constants_reference.py | tee /tmp/phi-constants.log
+          grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "LLVM-O0", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
+          grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "LLVM-O2", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
+          grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "Wasm", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
+          grep -Fx '{"bool_agree": 50, "int_agree": 36}' /tmp/phi-constants.log
           test "$(git hash-object --no-filters tests/ssa_leaf_wasm_reference.mjs)" = eeb0fd18ffda99af3b9fdc348b7ecd4d01428462
           node --version
           test "$(git hash-object --no-filters tests/ssa_dynamic_reference.py)" = debb4f779d3583f4701e3ed3fd74b80e9ae4fe14
