@@ -1,0 +1,34 @@
+name: CBC Wasm32 partial initialization (HOST_REFERENCE_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/cbc_partial_initialization_v1.c'
+      - 'verification/cbc_partial_initialization_v1.test.mjs'
+      - '.github/workflows/cbc-partial-initialization-wasm-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head Wasm32 cleanup scenario trace
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld
+          for opt in 0 3; do
+            clang --target=wasm32 -std=c17 -O"$opt" -Wall -Wextra -Werror -ffreestanding -nostdlib -Wl,--no-entry -Wl,--export=simulate -Wl,--export=get_result verification/cbc_partial_initialization_v1.c -o "$RUNNER_TEMP/partial-$opt.wasm"
+            node verification/cbc_partial_initialization_v1.test.mjs "$RUNNER_TEMP/partial-$opt.wasm" > "$RUNNER_TEMP/partial-$opt.tsv"
+            test "$(wc -l < "$RUNNER_TEMP/partial-$opt.tsv")" -eq 3520
+            printf '%s  %s\n' 1d33b642b066c0ff32ee3d6aa30e3504cbb983980057472dac223354dc4cfbdb "$RUNNER_TEMP/partial-$opt.tsv" | sha256sum -c -
+          done
+          cmp "$RUNNER_TEMP/partial-0.tsv" "$RUNNER_TEMP/partial-3.tsv"
+          git diff --exit-code HEAD --
