@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 8d63e4b1ae89b06794a78b554007e4f198fece9c
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22.16.0'
