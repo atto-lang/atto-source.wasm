@@ -39,3 +39,28 @@ test('46,656 exhaustive six-action traces against independent accounting model',
   }
  }
 });
+
+test('mixed-size FIFO, old tickets and byte/slot limits: 118098 traces',()=>{
+ const vals=[{kind:'none'},{kind:'ok',value:-42n},{kind:'err',value:'é'}],sizes=[7,15,11],frames=vals.map(encode);
+ for(const [slots,cap] of [[2,22],[3,21]])for(let start=0;start<59049;start++){
+  let code=start,closed=false;const m=new Mailbox(slots,cap),tickets=[],pending=new Map(),queue=[];
+  const bytes=()=>[...pending.values(),...queue].reduce((n,k)=>n+sizes[k],0);
+  for(let step=0;step<5;step++){
+   const op=code%9;code=Math.floor(code/9);
+   if(op<=2){
+    if(!closed&&pending.size+queue.length<slots&&bytes()+sizes[op]<=cap){tickets.push(m.reserve(frames[op]));pending.set(tickets.length-1,op);}
+    else assert.throws(()=>m.reserve(frames[op]));
+   }else if(op<=5){
+    if(tickets.length){
+     const index=op===4?tickets.length-1:0,act=()=>op===5?m.rollback(tickets[index]):m.commit(tickets[index]);
+     if(pending.has(index)){act();const k=pending.get(index);pending.delete(index);if(op!==5)queue.push(k);}
+     else assert.throws(act);
+    }
+   }else if(op===6){assert.deepEqual(m.receive(),queue.length?vals[queue.shift()]:undefined);}
+   else if(op===7){m.close();closed=true;pending.clear();}
+   else assert.throws(()=>m.reserve(Uint8Array.of(1)));
+   assert.deepEqual(m.stats(),{reserved:pending.size,queued:queue.length,bytes:bytes(),closed});
+  }
+ }
+ console.log('MIXED_ADT_TRACE_PASS|traces=118098|transitions=590490');
+});
