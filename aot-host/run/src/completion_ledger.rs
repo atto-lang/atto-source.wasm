@@ -11,13 +11,17 @@ pub(crate) const MAX_EXTERNAL_COMPLETIONS: usize = 1024;
 pub(crate) struct ExternalCompletion {
     generation: u64,
     operation: u64,
+    serial: u64,
     identity: Arc<()>,
 }
 
 pub(crate) struct CompletionLedger {
     generation: u64,
     limit: usize,
-    pending: HashMap<u64, Arc<()>>,
+    // Retain one identity for the lifetime of the ledger; receipts clone it.
+    identity: Arc<()>,
+    next_serial: u64,
+    pending: HashMap<u64, u64>,
 }
 
 impl CompletionLedger {
@@ -25,7 +29,9 @@ impl CompletionLedger {
         if generation == 0 || !(1..=MAX_EXTERNAL_COMPLETIONS).contains(&limit) {
             return Err("invalid completion ledger limits");
         }
-        Ok(Self { generation, limit, pending: HashMap::new() })
+        let mut pending = HashMap::new();
+        pending.try_reserve(limit).map_err(|_| "external completion allocation failed")?;
+        Ok(Self { generation, limit, identity: Arc::new(()), next_serial: 1, pending })
     }
 
     pub(crate) fn register(&mut self, operation: u64) -> Result<ExternalCompletion, &'static str> {
@@ -35,14 +41,19 @@ impl CompletionLedger {
         if self.pending.len() >= self.limit {
             return Err("external completion capacity exhausted");
         }
-        let identity = Arc::new(());
-        self.pending.insert(operation, Arc::clone(&identity));
-        Ok(ExternalCompletion { generation: self.generation, operation, identity })
+        let serial = self.next_serial;
+        let next = serial.checked_add(1).ok_or("external completion identity exhausted")?;
+        let receipt = ExternalCompletion { generation: self.generation, operation,
+            serial, identity: Arc::clone(&self.identity) };
+        self.pending.insert(operation, serial);
+        self.next_serial = next;
+        Ok(receipt)
     }
 
     pub(crate) fn complete(&mut self, receipt: &ExternalCompletion) -> Result<(), &'static str> {
         if receipt.generation != self.generation ||
-            !self.pending.get(&receipt.operation).is_some_and(|owner| Arc::ptr_eq(owner, &receipt.identity)) {
+            !Arc::ptr_eq(&self.identity, &receipt.identity) ||
+            self.pending.get(&receipt.operation) != Some(&receipt.serial) {
             return Err("stale, foreign or consumed completion receipt");
         }
         self.pending.remove(&receipt.operation);
@@ -109,6 +120,29 @@ mod tests {
         l.complete(&callback).unwrap();
         assert!(l.is_empty());
     }
+    #[test]
+    fn serial_exhaustion_preserves_live_receipts_and_denials() {
+        let mut l = CompletionLedger::new(7, 2).unwrap();
+        // Isolated fresh ledger; skip unused serials, never rewind.
+        l.next_serial = u64::MAX - 2;
+        let a = l.register(1).unwrap();
+        assert!(l.register(1).is_err());
+        let b = l.register(2).unwrap();
+        assert_eq!(a.serial, u64::MAX - 2);
+        assert_eq!(b.serial, u64::MAX - 1);
+        assert!(Arc::ptr_eq(&a.identity, &b.identity));
+        l.complete(&a).unwrap();
+        for _ in 0..1024 {
+            assert!(l.register(1).is_err());
+            assert_eq!(l.next_serial, u64::MAX);
+            assert!(l.complete(&a).is_err());
+            assert_eq!(l.pending.len(), 1);
+        }
+        l.complete(&b).unwrap();
+        assert!(l.is_empty());
+        assert!(l.register(1).is_err());
+    }
+
     // Independent token-index oracle: two live ledgers of equal generation,
     // two reusable operations, retained stale tokens, and a foreign receipt.
     // Exhaust every length-five history; no production change or I/O oracle.
