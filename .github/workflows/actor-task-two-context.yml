@@ -1,10 +1,10 @@
 name: Two task cleanup ledger refinement
 on:
   pull_request:
-    paths: ['src/actor-task-lifecycle.mjs','src/cleanup-capture-map.mjs','tests/actor-task-*.mjs','.github/workflows/actor-task-two-context.yml']
+    paths: ['src/actor-task-lifecycle.mjs','src/cleanup-capture-map.mjs','tests/actor-task-*.mjs','src/pinned-continuation-gate.mjs','tests/pinned-continuation-gate.test.mjs','tests/cleanup-capture-map.test.mjs','.github/workflows/actor-task-two-context.yml']
   push:
     branches: [main]
-    paths: ['src/actor-task-lifecycle.mjs','src/cleanup-capture-map.mjs','tests/actor-task-*.mjs','.github/workflows/actor-task-two-context.yml']
+    paths: ['src/actor-task-lifecycle.mjs','src/cleanup-capture-map.mjs','tests/actor-task-*.mjs','src/pinned-continuation-gate.mjs','tests/pinned-continuation-gate.test.mjs','tests/cleanup-capture-map.test.mjs','.github/workflows/actor-task-two-context.yml']
 permissions:
   contents: read
 jobs:
@@ -26,7 +26,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          node --test --test-reporter=tap tests/actor-task-lifecycle.test.mjs tests/actor-task-cleanup-retirement.test.mjs tests/cleanup-capture-map.test.mjs tests/pinned-continuation-gate.test.mjs | tee "$RUNNER_TEMP/ledger.tap"
+          node --test --test-reporter=tap tests/actor-task-lifecycle.test.mjs tests/actor-task-cleanup-retirement.test.mjs tests/cleanup-capture-map.test.mjs tests/pinned-continuation-gate.test.mjs tests/actor-task-admission-reuse.test.mjs | tee "$RUNNER_TEMP/ledger.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/ledger.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/ledger.tap"
           node tests/actor-task-cleanup-refinement.mjs
