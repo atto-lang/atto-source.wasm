@@ -4,6 +4,8 @@ on:
     paths:
       - 'verification/cbc_partial_initialization_v1.c'
       - 'verification/cbc_partial_initialization_v1.test.mjs'
+      - 'verification/tree-accounting-wasm-v1.c'
+      - 'verification/tree-accounting-wasm-v1.test.mjs'
       - '.github/workflows/cbc-partial-initialization-wasm-v1.yml'
 permissions:
   contents: read
@@ -31,4 +33,12 @@ jobs:
             printf '%s  %s\n' 1d33b642b066c0ff32ee3d6aa30e3504cbb983980057472dac223354dc4cfbdb "$RUNNER_TEMP/partial-$opt.tsv" | sha256sum -c -
           done
           cmp "$RUNNER_TEMP/partial-0.tsv" "$RUNNER_TEMP/partial-3.tsv"
+          git diff --exit-code HEAD --
+      - name: Execute canonical tree-accounting Wasm32 reference
+        run: |
+          set -euo pipefail
+          for opt in 0 3; do
+            clang --target=wasm32 -std=c17 -O"$opt" -Wall -Wextra -Werror -ffreestanding -fno-builtin -nostdlib -Wl,--no-entry -Wl,--export=reset -Wl,--export=step -Wl,--export=used verification/tree-accounting-wasm-v1.c -o "$RUNNER_TEMP/tree-$opt.wasm"
+            node verification/tree-accounting-wasm-v1.test.mjs "$RUNNER_TEMP/tree-$opt.wasm"
+          done
           git diff --exit-code HEAD --
