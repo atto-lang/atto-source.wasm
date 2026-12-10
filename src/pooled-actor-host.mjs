@@ -25,22 +25,48 @@ export class PooledWasmActors {
   #maxActors;
   #mailboxCapacity;
   #timeoutMs;
+  #terminationTimeoutMs;
 
-  constructor({workers = 2, maxActors = 256, mailboxCapacity = 16, timeoutMs = 2000} = {}) {
+  constructor({workers = 2, maxActors = 256, mailboxCapacity = 16,
+    timeoutMs = 2000, terminationTimeoutMs = 5000} = {}) {
     bounded(workers, 1, 4, 'worker count');
     this.#maxActors = bounded(maxActors, 1, 4096, 'actor capacity');
     this.#mailboxCapacity = bounded(mailboxCapacity, 1, 1024, 'mailbox capacity');
     this.#timeoutMs = bounded(timeoutMs, 1, 30000, 'deadline');
+    this.#terminationTimeoutMs = bounded(terminationTimeoutMs, 10, 30000, 'physical exit deadline');
     for (let i = 0; i < workers; i++) {
       const worker = new Worker(new URL('./pooled-actor-worker.mjs', import.meta.url), {
         type: 'module', execArgv: [], env: {},
         resourceLimits: {maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 8}
       });
-      const carrier = {worker, ready: [], active: null, timer: null, dead: false, termination: null, retirePromise: null};
+      const carrier = {worker, ready: [], active: null, timer: null, dead: false,
+        termination: null, retirePromise: null, exitObserved: null, exited: false,
+        terminationFailed: false, reclaimed: false};
+      // Physical exit is an independently observed boundary. The Promise
+      // returned by terminate() alone is not proof that guest turns stopped.
+      // Register before asynchronous startup or shutdown can emit 'exit'.
+      carrier.exitObserved = new Promise(resolve => worker.on('exit', code => {
+        // EventEmitter permits arbitrary host-side 'exit' emission. Treat
+        // the event as physical evidence only after Node has marked its
+        // native Worker thread as gone. A forged event cannot release memory.
+        if (worker.threadId !== -1) return;
+        if (carrier.exited) return; // Idempotent duplicate notification.
+        carrier.exited = true;
+        resolve(code);
+        // If termination already failed or timed out, a later independent
+        // physical exit can retire pinned leases. This does not retroactively
+        // turn a failed close()/retirement receipt into a success.
+        if (carrier.terminationFailed)
+          this.#finalizeExitedCarrier(carrier, Error('actor carrier late physical exit'));
+      }));
       worker.on('message', message => this.#onMessage(carrier, message));
       worker.on('error', error => void this.#retireCarrier(carrier, error));
       worker.on('exit', () => {
-        if (!this.#closed) void this.#retireCarrier(carrier, Error('actor carrier exited unexpectedly'));
+        // EventEmitter allows synthetic exit events; only Node's native
+        // threadId==-1 and the validated exit listener prove quiescence.
+        if (!carrier.exited) return;
+        if (!this.#closed && !carrier.retirePromise)
+          void this.#retireCarrier(carrier, Error('actor carrier exited unexpectedly'));
       });
       this.#carriers.push(carrier);
     }
@@ -115,17 +141,61 @@ export class PooledWasmActors {
     op.resolve(message.result);
     this.#pump(carrier);
   }
+  // Single physical-reclamation authority. A timeout, failed terminate()
+  // receipt, or forged EventEmitter exit alone can never invoke this path.
+  #finalizeExitedCarrier(carrier, reason) {
+    if (!carrier.exited || carrier.worker.threadId !== -1 || carrier.reclaimed)
+      return false;
+    carrier.reclaimed = true;
+    carrier.dead = true;
+    clearTimeout(carrier.timer);
+    carrier.timer = null;
+    for (const actor of this.#actors.values()) {
+      if (actor.carrier !== carrier) continue;
+      actor.phase = 'retired';
+      for (const op of actor.pending) op.reject(reason);
+      actor.pending.clear();
+      actor.queue.length = 0;
+      actor.outstanding = 0;
+      this.#actors.delete(actor.id);
+    }
+    carrier.ready.length = 0;
+    carrier.active = null;
+    return true;
+  }
+
   // Shared-carrier failure domains: a guest trap, deadline, forged receipt or
   // unexpected Worker exit retires ONLY the actors pinned to that carrier.
   // Accepted work is not settled until physical Worker termination confirms.
   #terminateCarrier(carrier) {
     if (carrier.termination) return carrier.termination;
-    carrier.termination = Promise.resolve().then(() => {
+    // Timer completion is a *failure*, never evidence of physical quiescence.
+    // Keep leases and Worker references pinned when exit cannot be observed.
+    let deadline;
+    const timedOut = new Promise((_, reject) => {
+      deadline = setTimeout(() =>
+        reject(Error('actor carrier termination unconfirmed: physical exit deadline exceeded')),
+        this.#terminationTimeoutMs);
+    });
+    const completion = Promise.resolve().then(async () => {
+      // An independently observed exit already proves quiescence; don't call
+      // terminate() again on an exited Worker (which can reject or hang).
+      if (carrier.exited) return;
       const receipt = carrier.worker.terminate();
       if (!receipt || typeof receipt.then !== 'function')
         throw Error('actor carrier returned no physical termination receipt');
-      return receipt;
+      // Require BOTH the termination receipt and the real Worker exit event.
+      await receipt;
+      await carrier.exitObserved;
     });
+    carrier.termination = Promise.race([completion, timedOut]).catch(error => {
+      carrier.terminationFailed = true;
+      // A rejected terminate() receipt is still a failure for the caller.
+      // If independently observed exit has occurred, the lease is nevertheless
+      // safe to reclaim. If exit occurs later, the listener above recovers it.
+      this.#finalizeExitedCarrier(carrier, Error('actor carrier termination unconfirmed'));
+      throw error;
+    }).finally(() => clearTimeout(deadline));
     return carrier.termination;
   }
 
@@ -139,28 +209,19 @@ export class PooledWasmActors {
       if (actor.carrier === carrier) actor.phase = 'quarantining';
     }
     carrier.retirePromise = this.#terminateCarrier(carrier).then(
+      () => { this.#finalizeExitedCarrier(carrier, error); },
       () => {
-        for (const actor of this.#actors.values()) {
-          if (actor.carrier !== carrier) continue;
-          actor.phase = 'retired';
-          for (const op of actor.pending) op.reject(error);
-          actor.pending.clear();
-          actor.queue.length = 0;
-          this.#actors.delete(actor.id);
-        }
-        // Memory may be released only after the terminated Worker cannot
-        // execute any more guest turns. Drop dead dispatch references here.
-        carrier.ready.length = 0;
-        carrier.active = null;
-      }, () => {
         const reason = Error('actor carrier termination unconfirmed');
-        for (const actor of this.#actors.values()) {
-          if (actor.carrier !== carrier) continue;
-          actor.phase = 'retirement-unconfirmed';
-          for (const op of actor.pending) op.reject(reason);
-          actor.pending.clear();
-          actor.queue.length = 0;
-          // Keep actor/instance authority pinned; no safe reclamation proof.
+        // A failed receipt does NOT authorize cleanup. But an independently
+        // confirmed physical exit can allow the pinned leases to retire.
+        if (!this.#finalizeExitedCarrier(carrier, reason)) {
+          for (const actor of this.#actors.values()) {
+            if (actor.carrier !== carrier) continue;
+            actor.phase = 'retirement-unconfirmed';
+            for (const op of actor.pending) op.reject(reason);
+            actor.pending.clear();
+            actor.queue.length = 0;
+          }
         }
         throw reason;
       }
@@ -184,23 +245,25 @@ export class PooledWasmActors {
       this.#carriers.map(c => this.#terminateCarrier(c))
     ).then(results => {
       const uncertain = results.some(r => r.status !== 'fulfilled');
-      const reason = uncertain ? Error('actor carrier termination unconfirmed') : error;
-      for (const actor of this.#actors.values()) {
-        actor.phase = uncertain ? 'retirement-unconfirmed' : 'retired';
-        for (const op of actor.pending) op.reject(reason);
-        actor.pending.clear();
-        actor.queue.length = 0;
-      }
-      // A failed termination is NOT physical quiescence. Keep actor identities
-      // and their carrier references pinned; callers must not infer safe reuse
-      // or reclamation from a rejected close() or the absence of pending work.
-      if (!uncertain) {
-        this.#actors.clear();
-        for (const carrier of this.#carriers) {
-          carrier.ready.length = 0;
-          carrier.active = null;
+      const reason = Error('actor carrier termination unconfirmed');
+      // Release each physically confirmed carrier independently; do not
+      // strand a healthy peer due to another carrier's failed receipt.
+      for (let index = 0; index < this.#carriers.length; index++) {
+        const carrier = this.#carriers[index];
+        if (results[index].status === 'fulfilled') {
+          this.#finalizeExitedCarrier(carrier, error);
+        } else if (!this.#finalizeExitedCarrier(carrier, reason)) {
+          for (const actor of this.#actors.values()) {
+            if (actor.carrier !== carrier) continue;
+            actor.phase = 'retirement-unconfirmed';
+            for (const op of actor.pending) op.reject(reason);
+            actor.pending.clear();
+            actor.queue.length = 0;
+          }
         }
       }
+      // An independently observed late exit may clean up after this Promise
+      // has rejected, but never changes its fail-closed result.
       if (uncertain) throw reason;
     });
     // Event handlers may initiate a terminal shutdown without an awaiting
