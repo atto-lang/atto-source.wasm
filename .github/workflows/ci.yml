@@ -52,9 +52,8 @@ jobs:
         # Python vector-oracle migration remains outstanding; retain coverage.
         run: python3 -m unittest discover -s tests -p 'test_numeric_*.py' -v
       - name: Install wasm32 toolchain
-        run: sudo apt-get update && sudo apt-get install -y clang lld
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
       - name: Adversarial shared scalar runner self-tests
         run: python3 contracts/scalar/v1/selftest.py
-      - uses: ./.github/actions/attoxp-delivery-compiler
       - name: Test guest admission and compiler bridge
         run: npm test

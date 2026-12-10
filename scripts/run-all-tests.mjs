@@ -14,14 +14,15 @@ const fixtureTests = [
   'tests/supervisor-stop-physical-receipt.test.mjs',
   'tests/supervisor-stop-node-worker.test.mjs',
 ];
-const fixtureSet = new Set(fixtureTests);
+const deliveryTest = 'tests/attoxp-delivery-v1.test.mjs';
+const required = new Set([...fixtureTests, deliveryTest]);
 const all = ['tests', 'src'].flatMap(dir =>
   readdirSync(join(root, dir)).filter(name => name.endsWith('.test.mjs')).sort()
     .map(name => `${dir}/${name}`));
-for (const file of fixtureTests) {
+for (const file of required) {
   if (!all.includes(file)) throw new Error('Missing required fixture test: ' + file);
 }
-const ordinary = all.filter(file => !fixtureSet.has(file));
+const ordinary = all.filter(file => !required.has(file));
 if (!ordinary.length) throw new Error('Ordinary test inventory empty');
 let failed = false;
 function run(label, executable, args) {
@@ -46,8 +47,8 @@ try {
   } else {
     console.error('[test-suite] All five terminal-drain fixture tests NOT_EXECUTED');
   }
-  // The LLVM delivery evidence test remains in ordinary discovery and fails
-  // when its required compiler evidence is missing. No change to that gate.
+  // Compiler evidence is mandatory and scoped to this child only.
+  run(deliveryTest, 'bash', ['scripts/with-attoxp-llvm-compiler.sh', process.execPath, '--test', deliveryTest]);
   run('ordinary Node test discovery', process.execPath, ['--test', ...ordinary]);
 } finally {
   rmSync(work, { recursive: true, force: true });

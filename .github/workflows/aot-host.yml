@@ -66,8 +66,7 @@ jobs:
             exit 1
           fi
       - name: Install LLVM wasm32 linker
-        run: sudo apt-get update && sudo apt-get install -y clang lld
-      - uses: ./.github/actions/attoxp-delivery-compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
       - name: Run full WebAssembly scalar and shared-contract suite
         run: npm test
       - name: Run strict AOT scalar smoke and tamper rejection
