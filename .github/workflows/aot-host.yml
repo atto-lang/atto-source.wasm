@@ -12,6 +12,7 @@ on:
       - "examples/**"
       - "package.json"
       - "rust-toolchain.toml"
+      - ".github/actions/attoxp-delivery-compiler/**"
       - ".github/workflows/aot-host.yml"
   workflow_dispatch:
 permissions:
@@ -22,7 +23,7 @@ concurrency:
 jobs:
   aot:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -67,6 +68,7 @@ jobs:
           fi
       - name: Install LLVM wasm32 linker
         run: sudo apt-get update && sudo apt-get install -y clang lld
+      - uses: ./.github/actions/attoxp-delivery-compiler
       - name: Run full WebAssembly scalar and shared-contract suite
         run: npm test
       - name: Run strict AOT scalar smoke and tamper rejection
