@@ -457,3 +457,108 @@ test('scheduler mode preserves three-actor mailbox order across repeated batches
   }
   console.log('POOLED_SCHEDULER_POLICY_PASS batches=8 dispatches=64');
 });
+
+
+test('scheduler mode bounded burst admission and terminal drain matrix on real Workers', async () => {
+  const wasm=compile();
+  const opts={trusted:true,expectedSha256:pin(wasm)};
+  let profiles=0,batches=0,accepted=0,full=0,closed=0;
+  for(const workers of [1,2]) for(const schedulerMode of ['fifo','round-robin'])
+  for(const capacity of [1,2,3,4,8]){
+    const pool=new PooledWasmActors({workers,schedulerMode,mailboxCapacity:capacity,timeoutMs:7000});
+    try {
+      const actors=[];
+      for(let i=0;i<3;i++)actors.push(await pool.spawn(wasm,opts));
+      const sums=[0n,0n,0n];
+      for(let batch=0;batch<12;batch++){
+        const observed=[],expected=[],work=[],denied=[];
+        const perActor=[[],[],[]];
+        // All admissions occur in one JS turn before Worker receipts.
+        // Rotate admission order and vary signed payloads with a deterministic pattern.
+        for(let round=0;round<capacity+2;round++)for(let k=0;k<3;k++){
+          const i=(k+batch+round)%3;
+          const value=BigInt((round+1)*(i+1))*(batch%2===0?1n:-1n);
+          const label=i+':'+round;
+          const receipt=actors[i].send(value);
+          if(round<capacity){
+            sums[i]+=value;
+            const want=sums[i];
+            expected.push(label);perActor[i].push(label);
+            work.push(receipt.then(actual=>{assert.equal(actual,want);observed.push(label);}));
+            accepted++;
+          }else{
+            denied.push(assert.rejects(receipt,/mailbox full/));
+            full++;
+          }
+        }
+        const stopping=batch===11?actors.map(a=>a.stop()):[];
+        if(stopping.length)for(const a of actors){
+          denied.push(assert.rejects(a.send(1n),/not accepting/));closed++;
+        }
+        await Promise.all([...work,...denied,...stopping]);
+        assert.equal(observed.length,expected.length);
+        assert.deepEqual([...observed].sort(),[...expected].sort());
+        for(let i=0;i<3;i++)assert.deepEqual(observed.filter(x=>x.startsWith(i+':')),perActor[i]);
+        // Only a single carrier with FIFO policy promises global admission order.
+        if(workers===1 && schedulerMode==='fifo')assert.deepEqual(observed,expected);
+        batches++;
+      }
+      assert.equal(pool.actorCount,0);
+      const fresh=await pool.spawn(wasm,opts);
+      assert.equal(await fresh.send(1n),1n);
+      await fresh.stop();
+      assert.equal(pool.actorCount,0);
+      profiles++;
+    } finally {await pool.close();}
+  }
+  assert.deepEqual({profiles,batches,accepted,full,closed},
+    {profiles:20,batches:240,accepted:2592,full:1440,closed:60});
+  console.log('WASM_WORKER_FIFO_DRAIN_PASS',JSON.stringify({profiles,batches,accepted,full,closed}));
+});
+
+test('bounded worker mailbox burst FIFO and stop drain matrix', {timeout:120000}, async () => {
+  const wasm=compile(), digest=pin(wasm);
+  let histories=0,accepted=0,full=0,closed=0;
+  for(const workers of [1,2])for(const schedulerMode of ['fifo','round-robin'])
+  for(const mailboxCapacity of [1,2,3]){
+    const pool=new PooledWasmActors({workers,schedulerMode,mailboxCapacity,maxActors:4,timeoutMs:10000});
+    try{
+      for(let repetition=0;repetition<4;repetition++){
+        const actors=await Promise.all(Array.from({length:4},()=>pool.spawn(wasm,{trusted:true,expectedSha256:digest})));
+        const sums=Array(4).fill(0n);
+        for(let burst=0;burst<4;burst++){
+          const batches=actors.map((actor,index)=>{
+            const pending=[],expected=[];
+            // All calls are made before yielding the host event loop; the
+            // bound includes the dispatched operation awaiting its receipt.
+            for(let j=0;j<mailboxCapacity+2;j++){
+              const v=BigInt((index+1)*100+burst*10+j+1);
+              const promise=actor.send(v);
+              if(j<mailboxCapacity){sums[index]+=v;expected.push(sums[index]);accepted++;}
+              else {full++;pending.push(assert.rejects(promise,/mailbox full/));continue;}
+              pending.push(promise);
+            }
+            const expectedResults=expected.concat([undefined,undefined]);
+            if(burst===3){
+              const stop=actor.stop();
+              assert.equal(actor.stop(),stop);
+              closed++;
+              pending.push(assert.rejects(actor.send(1n),/not accepting/),stop);
+              expectedResults.push(undefined,null);
+            }
+            histories++;
+            return {pending,expectedResults};
+          });
+          await Promise.all(batches.map(async ({pending,expectedResults})=>{
+            assert.deepEqual(await Promise.all(pending),expectedResults);
+          }));
+        }
+        assert.equal(pool.actorCount,0);
+        assert.equal(pool.activeWorkerCount,workers);
+      }
+    }finally{await pool.close();}
+  }
+  assert.equal(histories,768);assert.equal(accepted,1536);
+  assert.equal(full,1536);assert.equal(closed,192);
+  console.log('WASM_POOLED_FIFO_STOP_PASS',JSON.stringify({histories,accepted,full,closed}));
+});

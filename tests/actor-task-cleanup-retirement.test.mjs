@@ -77,3 +77,44 @@ test('fatal incomplete cleanup quarantines without refund or dispatch', () => {
   assert.throws(() => l.admit(), /stopped/);
   assert.equal(l.outstanding, 2);
 });
+
+test('transitive cancellation retains every descendant through physical retirement', () => {
+  for (let depth = 2; depth <= 8; depth++) {
+    const l = new ActorTaskLedger({capacity: depth + 1});
+    const sibling = l.admit(), chain = [l.admit()];
+    for (let i = 0; i < depth; i++) {
+      const t = chain[i];
+      l.startOrResume(t);
+      l.commitCleanup(t, 0); l.commitCleanup(t, 1);
+      if (i + 1 < depth) { chain.push(l.admit(t)); l.completeTurn(t); }
+    }
+    const leaf = chain.at(-1), wake = l.suspend(leaf);
+    l.requestCancel(chain[0]); l.requestCancel(chain[0]);
+    assert.equal(l.isCancellationRequested(sibling), false);
+    assert.equal(l.outstanding, depth + 1);
+    for (const t of chain) assert.equal(l.isCancellationRequested(t), true);
+    assert.throws(() => l.cleanupCancelled(leaf), /quiescence/);
+    assert.throws(() => l.claimCleanup(chain[0]), /busy/);
+    l.confirmSuspendedTurnReturned(leaf, wake);
+    assert.throws(() => l.resumeFromWake(leaf, wake), /cancelled/);
+    l.cleanupCancelled(leaf);
+    for (const t of chain) {
+      const r1 = l.claimCleanup(t); assert.equal(r1.ordinal, 1);
+      l.confirmCleanupTurnReturned(t, r1);
+      const r0 = l.claimCleanup(t); assert.equal(r0.ordinal, 0);
+      assert.throws(() => l.confirmCleanupTurnReturned(t, r1), /receipt/);
+      l.confirmCleanupTurnReturned(t, r0);
+      assert.equal(l.stage(t), 'done');
+      if (t !== leaf) assert.throws(() => l.retire(t), /nested task/);
+    }
+    for (const t of [...chain].reverse()) l.retire(t);
+    assert.equal(l.outstanding, 1);
+    l.startOrResume(sibling); l.completeTurn(sibling); l.retire(sibling);
+    assert.equal(l.isQuiescent(), true);
+    const replacement = l.admit();
+    assert.throws(() => l.startOrResume(leaf), /stale/);
+    assert.throws(() => l.resumeFromWake(replacement, wake), /WAKE ticket/);
+    l.startOrResume(replacement); l.completeTurn(replacement); l.retire(replacement);
+    assert.equal(l.isQuiescent(), true);
+  }
+});

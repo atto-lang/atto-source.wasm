@@ -1,0 +1,29 @@
+name: Wasm private owner linear memory witness
+on:
+  pull_request:
+    paths: ['tests/fixtures/owner-pair-v1.wat','tests/owner-pair-linear-memory-v1.mjs','tests/formal/owner-pair-linear-memory-v1.smt2','.github/workflows/owner-pair-linear-memory-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact tree and run native WebAssembly plus SMT controls
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wabt z3
+          wat2wasm tests/fixtures/owner-pair-v1.wat -o "$RUNNER_TEMP/owner.wasm"
+          wasm-validate "$RUNNER_TEMP/owner.wasm"
+          node tests/owner-pair-linear-memory-v1.mjs "$RUNNER_TEMP/owner.wasm"
+          actual="$(z3 -smt2 tests/formal/owner-pair-linear-memory-v1.smt2)"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat sat sat sat)"
+          echo WASM_OWNER_GEOMETRY_SMT_PASS safety=3 controls=3
