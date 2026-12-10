@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'verification/formal/terminal-drain-u32.smt2'
+      - 'verification/formal/terminal-drain-prefix-induction.smt2'
       - 'runtime/actor_terminal_drain.c'
       - '.github/workflows/terminal-drain-u32-formal.yml'
   workflow_dispatch:
@@ -31,3 +32,6 @@ jobs:
           z3 -smt2 verification/formal/terminal-drain-u32.smt2 | tee "$RUNNER_TEMP/drain-smt.txt"
           printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/expected.txt"
           diff -u "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/drain-smt.txt"
+          z3 -smt2 verification/formal/terminal-drain-prefix-induction.smt2 | tee "$RUNNER_TEMP/prefix-induction.txt"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/prefix-expected.txt"
+          diff -u "$RUNNER_TEMP/prefix-expected.txt" "$RUNNER_TEMP/prefix-induction.txt"
