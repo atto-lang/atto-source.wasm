@@ -7,9 +7,11 @@ export function encode(value) {
   let payload, tag;
   switch(value?.kind) {
     case 'none': tag=0; payload=new Uint8Array(0); break;
-    case 'ok':
-      if(typeof value.value!=='bigint'||value.value<-(1n<<63n)||value.value>(1n<<63n)-1n)deny();
-      tag=1; payload=new Uint8Array(8); new DataView(payload.buffer).setBigInt64(0,value.value,true); break;
+    case 'ok': {
+      const n=value.value;
+      if(typeof n!=='bigint'||n<-(1n<<63n)||n>(1n<<63n)-1n)deny();
+      tag=1; payload=new Uint8Array(8); new DataView(payload.buffer).setBigInt64(0,n,true); break;
+    }
     case 'err': {
       const s=value.value;
       if(typeof s!=='string'||s.length>256)deny();
@@ -30,11 +32,27 @@ export function encode(value) {
   }
   const out=new Uint8Array(7+payload.length); out.set(header); out[6]=tag; out.set(payload,7); return out;
 }
+// Read typed-array internal slots, not shadowable properties or iterators.
+// This is a trusted JS realm, not a defense against modified intrinsics.
+const typedArrayProto=Object.getPrototypeOf(Uint8Array.prototype);
+const viewTag=Object.getOwnPropertyDescriptor(typedArrayProto,Symbol.toStringTag).get;
+const viewLength=Object.getOwnPropertyDescriptor(typedArrayProto,'length').get;
+const viewBuffer=Object.getOwnPropertyDescriptor(typedArrayProto,'buffer').get;
+const bufferLength=Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'byteLength').get;
+export function snapshotWire(input) {
+  try {
+    if(viewTag.call(input)!=='Uint8Array')deny();
+    const n=viewLength.call(input);
+    if(n<7||n>265)deny();
+    bufferLength.call(viewBuffer.call(input)); // rejects shared storage
+    // TypedArray constructor uses internal slots, not Symbol.iterator.
+    const wire=new Uint8Array(input);
+    if(wire.length!==n)deny();
+    return wire;
+  } catch { deny(); }
+}
 export function decode(input) {
-  if(!(input instanceof Uint8Array)||input.length<7||input.length>265)deny();
-  // Snapshot the bounded view; require ordinary, non-shared storage.
-  if(!(input.buffer instanceof ArrayBuffer))deny();
-  const wire=Uint8Array.from(input);
+  const wire=snapshotWire(input);
   if(!header.every((b,i)=>wire[i]===b))deny();
   const view=new DataView(wire.buffer);
   switch(wire[6]){
