@@ -1,0 +1,42 @@
+name: Stable allocator Wasmtime reference
+on:
+  pull_request:
+    paths:
+      - 'tests/stable_generator_arena_wasm.c'
+      - 'tests/stable_generator_arena_wasmtime.py'
+      - 'tests/stable_wasmtime_i64_bridge.smt2'
+      - 'tests/fixtures/stable-generator-arena-v1.trace'
+      - '.github/workflows/stable-allocator-wasmtime.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and replay public host reference under Wasmtime
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/stable_generator_arena_wasm.c)" = 4b1cf44a17a41bb7b5841f530f4108650dc45f38
+          test "$(git hash-object tests/stable_generator_arena_wasmtime.py)" = 4c65759637c9c5eaa937949dc79ba53920a566c5
+          test "$(git hash-object tests/stable_wasmtime_i64_bridge.smt2)" = 8a13d5b4dae40fee2d2b530a922f27207e464c3b
+          test "$(git hash-object tests/fixtures/stable-generator-arena-v1.trace)" = f59348632f48e36802783638763d5ccd4047c3c2
+          python3 -m venv /tmp/arena-wasmtime-venv
+          /tmp/arena-wasmtime-venv/bin/python -m pip install --disable-pip-version-check --no-deps wasmtime==30.0.0
+          if ! command -v wasm-ld >/dev/null; then sudo apt-get update && sudo apt-get install -y lld; fi
+          for opt in O0 O3; do
+            clang --target=wasm32 -std=c11 -Wall -Wextra -Werror -pedantic "-$opt" -ffreestanding -fno-builtin -nostdlib -Wl,--no-entry -Wl,--export=reset -Wl,--export=allocate -Wl,--export=close_receipt -Wl,--export=write_slot -Wl,--export=read_slot -Wl,--export=read_value -Wl,--export=trim_one -Wl,--export=usage -Wl,--export=audit -Wl,--export-memory -Wl,--initial-memory=131072 -Wl,--max-memory=131072 tests/stable_generator_arena_wasm.c -o "/tmp/wasmtime-$opt.wasm"
+            /tmp/arena-wasmtime-venv/bin/python tests/stable_generator_arena_wasmtime.py "/tmp/wasmtime-$opt.wasm" tests/fixtures/stable-generator-arena-v1.trace | tee "/tmp/wasmtime-$opt.txt"
+            grep -Fx 'STABLE_WASMTIME_REPLAY_PASS profiles=5 operations=10421 imports=0 memory_bytes=131072 u64=5 incarnation=pass' "/tmp/wasmtime-$opt.txt"
+          done
+          if ! command -v z3 >/dev/null; then sudo apt-get update && sudo apt-get install -y z3; fi
+          z3 -smt2 tests/stable_wasmtime_i64_bridge.smt2 | tee /tmp/bridge-proof.txt
+          printf '%s\n' 'unsigned-roundtrip' 'unsat' 'signed-roundtrip' 'unsat' 'signed-argument-in-range' 'unsat' 'unsigned-result-in-range' 'unsat' 'mutant-identity-decoding' 'sat' 'mutant-identity-encoding' 'sat' > /tmp/bridge-expected.txt
+          diff -u /tmp/bridge-expected.txt /tmp/bridge-proof.txt

@@ -5,11 +5,10 @@ import {readFile,mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {compileOresToWasm} from '../scripts/compile-ores.mjs';
+import {deliveryCompilerEvidence} from '../scripts/attoxp-delivery-compiler-env.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 test('real LLVM-to-Wasm admission fixture and five executed mutant controls',async t=>{
- const compiler=process.env.ORESLANG_LLVM_COMPILER;
- const compilerSha256=process.env.ORESLANG_LLVM_COMPILER_SHA256;
- assert.ok(compiler&&compilerSha256,'missing compiler evidence');
+ const {compiler,compilerSha256}=deliveryCompilerEvidence();
  const dir=await mkdtemp(join(tmpdir(),'attoxp-delivery-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const source=await readFile(new URL('../contracts/attoxp-delivery-v1/admission.atto',import.meta.url),'utf8');
  async function run(name,bytes,expected){

@@ -1,0 +1,41 @@
+name: Stable generator arena Wasm reference
+on:
+  pull_request:
+    paths:
+      - 'tests/stable_generator_arena_wasm.c'
+      - 'tests/stable_generator_arena_wasm.mjs'
+      - 'tests/stable_generator_wasm_receipt.smt2'
+      - 'tests/fixtures/stable-generator-arena-v1.trace'
+      - '.github/workflows/stable-generator-arena-wasm.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile freestanding modules and execute exact corpus
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object tests/stable_generator_arena_wasm.c)" = 4b1cf44a17a41bb7b5841f530f4108650dc45f38
+          test "$(git hash-object tests/stable_generator_arena_wasm.mjs)" = ebf9022a03aac30d13cae6ec12a6c1e3e3b4ca2e
+          test "$(git hash-object tests/fixtures/stable-generator-arena-v1.trace)" = f59348632f48e36802783638763d5ccd4047c3c2
+          test "$(git hash-object tests/stable_generator_wasm_receipt.smt2)" = 5a03586b44aeecdc8bbf48c6256979214875330a
+          if ! command -v wasm-ld >/dev/null; then sudo apt-get update && sudo apt-get install -y lld; fi
+          for opt in O0 O3; do
+            clang --target=wasm32 -std=c11 -Wall -Wextra -Werror -pedantic "-$opt" -ffreestanding -fno-builtin -nostdlib -Wl,--no-entry -Wl,--export=reset -Wl,--export=allocate -Wl,--export=close_receipt -Wl,--export=write_slot -Wl,--export=read_slot -Wl,--export=read_value -Wl,--export=trim_one -Wl,--export=usage -Wl,--export=audit -Wl,--export-memory -Wl,--initial-memory=131072 -Wl,--max-memory=131072 tests/stable_generator_arena_wasm.c -o "/tmp/arena-$opt.wasm"
+            node tests/stable_generator_arena_wasm.mjs "/tmp/arena-$opt.wasm" tests/fixtures/stable-generator-arena-v1.trace | tee "/tmp/replay-$opt.txt"
+            grep -Fx 'STABLE_WASM_REPLAY_PASS profiles=5 operations=10421 imports=0 memory_bytes=131072 incarnation=pass' "/tmp/replay-$opt.txt"
+          done
+          if ! command -v z3 >/dev/null; then sudo apt-get update && sudo apt-get install -y z3; fi
+          z3 -smt2 tests/stable_generator_wasm_receipt.smt2 | tee /tmp/receipt-smt.txt
+          printf '%s\n' 'packed-receipt-roundtrip' 'unsat' 'slot-decode-in-bounds' 'unsat' 'reset-incarnation-fresh' 'unsat' 'reset-retains-live-backing' 'unsat' 'generation-fresh' 'unsat' 'mutant-zero-slot-sentinel' 'sat' 'mutant-incarnation-wrap' 'sat' 'mutant-reset-with-live-backing' 'sat' > /tmp/receipt-expected.txt
+          diff -u /tmp/receipt-expected.txt /tmp/receipt-smt.txt
+          test -z "$(git status --porcelain)"

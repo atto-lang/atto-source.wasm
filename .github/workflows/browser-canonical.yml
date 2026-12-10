@@ -9,7 +9,7 @@ permissions:
 jobs:
   browser-guests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -25,6 +25,6 @@ jobs:
         with:
           node-version: '22'
       - name: Install Wasm-capable Clang and linker
-        run: sudo apt-get update && sudo apt-get install -y clang lld
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
       - name: Run compiler-backed browser ABI, tenant scheduling and guest tests
         run: npm test
