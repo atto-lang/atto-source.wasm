@@ -1,0 +1,40 @@
+name: Terminal drain reducer formal contract
+on:
+  pull_request:
+    paths:
+      - 'formal/terminal-drain-transition-v1.smt2'
+      - 'formal/terminal-drain-path-bound-v1.smt2'
+      - 'runtime/actor_terminal_drain.c'
+      - '.github/workflows/terminal-drain-transition-proof.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact model and reducer, then execute solver contract
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object runtime/actor_terminal_drain.c)" = 133b922456f5fbfdb95a70ba00b71d22303823c3
+          test "$(git hash-object formal/terminal-drain-transition-v1.smt2)" = 7c663a104a72d11e08a0282bac7eec45ccc2b53f
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 formal/terminal-drain-transition-v1.smt2 > "$RUNNER_TEMP/drain-proof.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat sat > "$RUNNER_TEMP/drain-proof-expected.txt"
+          diff -u "$RUNNER_TEMP/drain-proof-expected.txt" "$RUNNER_TEMP/drain-proof.txt"
+          cat "$RUNNER_TEMP/drain-proof.txt"
+          test "$(git hash-object formal/terminal-drain-path-bound-v1.smt2)" = 530c61c2f27aa0d4c04590259506416837438343
+          z3 formal/terminal-drain-path-bound-v1.smt2 > "$RUNNER_TEMP/path-bound.txt"
+          printf '%s\n' unsat sat sat unsat > "$RUNNER_TEMP/path-bound-expected.txt"
+          diff -u "$RUNNER_TEMP/path-bound-expected.txt" "$RUNNER_TEMP/path-bound.txt"
+          cat "$RUNNER_TEMP/path-bound.txt"
