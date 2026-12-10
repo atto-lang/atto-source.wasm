@@ -1,0 +1,33 @@
+name: CBC freestanding Wasm32 full-state accounting
+on:
+  pull_request:
+    paths:
+      - 'verification/cbc-tree-wasm-v1.c'
+      - 'verification/cbc-tree-wasm-v1.mjs'
+      - '.github/workflows/cbc-tree-wasm-v1.yml'
+permissions:
+  contents: read
+jobs:
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-head freestanding Wasm reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/cbc-tree-wasm-v1.c)" = 4b281c2c701456f21f33fe9e904c592f17920eda
+          test "$(git hash-object verification/cbc-tree-wasm-v1.mjs)" = 88738d137a94710dc6021ae8cf0c4bcea866ad8d
+          clang --version
+          node --version
+          for opt in 0 3; do
+            clang --target=wasm32 -std=c17 -Wall -Wextra -Werror -ffreestanding -fno-builtin -nostdlib -O"$opt" -Wl,--no-entry -Wl,--export=boundary -Wl,--export=run -Wl,--export=cell verification/cbc-tree-wasm-v1.c -o "$RUNNER_TEMP/probe.wasm"
+            node verification/cbc-tree-wasm-v1.mjs "$RUNNER_TEMP/probe.wasm"
+          done
+          git diff --exit-code HEAD --
