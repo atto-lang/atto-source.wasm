@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'runtime/actor_terminal_drain.c'
+      - 'tests/fixtures/terminal-drain-module.mjs'
       - 'tests/actor-terminal-drain-byte-domain.test.mjs'
       - '.github/workflows/terminal-drain-byte-domain.yml'
   workflow_dispatch:

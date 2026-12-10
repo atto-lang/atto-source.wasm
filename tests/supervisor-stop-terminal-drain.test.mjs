@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { loadTerminalDrainModule } from './fixtures/terminal-drain-module.mjs';
 import { SupervisorStopLedger } from '../src/supervisor-stop-ledger.mjs';
-const module = await WebAssembly.compile(readFileSync(process.argv[2]));
+const module = await loadTerminalDrainModule();
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const instance = await WebAssembly.instantiate(module);
 const make = () => new SupervisorStopLedger({supervisor:'root',group:'workers',capacity:1,terminalDrainInstance:instance});

@@ -5,6 +5,7 @@ on:
       - 'src/node-worker-stop-lifecycle.mjs'
       - 'src/supervisor-stop-ledger.mjs'
       - 'runtime/actor_terminal_drain.c'
+      - 'tests/fixtures/terminal-drain-module.mjs'
       - 'tests/supervisor-stop-node-worker.test.mjs'
       - '.github/workflows/director-node-worker-stop-v1.yml'
   workflow_dispatch:
@@ -26,8 +27,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object runtime/actor_terminal_drain.c)" = 133b922456f5fbfdb95a70ba00b71d22303823c3
+          test "$(git hash-object tests/fixtures/terminal-drain-module.mjs)" = 9b66b261e7423ede6a8f67cd528984d27b20249e
           test "$(git hash-object src/supervisor-stop-ledger.mjs)" = 44ce102ed1df49b27317a5c938f284147942bf1e
           test "$(git hash-object src/node-worker-stop-lifecycle.mjs)" = 4ffbb094e0792ddd9e93f19d801b93f8b2671c50
-          test "$(git hash-object tests/supervisor-stop-node-worker.test.mjs)" = 73d18d9e89c06fe4384eb7dbbb1cfa38924b153e
+          test "$(git hash-object tests/supervisor-stop-node-worker.test.mjs)" = 266c22ba1ba09fd0a2744018179e0381e6213574
           clang --target=wasm32-unknown-unknown -std=c17 -Wall -Wextra -Werror -O2 -nostdlib -Wl,--no-entry -Wl,--export=actor_terminal_drain_step -Wl,--export=actor_terminal_drain_refundable runtime/actor_terminal_drain.c -o "$RUNNER_TEMP/drain.wasm"
           node tests/supervisor-stop-node-worker.test.mjs "$RUNNER_TEMP/drain.wasm"
