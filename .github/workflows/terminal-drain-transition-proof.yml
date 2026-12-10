@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/terminal-drain-transition-v1.smt2'
+      - 'formal/drain-history-induction.smt2'
       - 'formal/terminal-drain-path-bound-v1.smt2'
       - 'runtime/actor_terminal_drain.c'
       - '.github/workflows/terminal-drain-transition-proof.yml'
@@ -38,3 +39,8 @@ jobs:
           printf '%s\n' unsat sat sat unsat > "$RUNNER_TEMP/path-bound-expected.txt"
           diff -u "$RUNNER_TEMP/path-bound-expected.txt" "$RUNNER_TEMP/path-bound.txt"
           cat "$RUNNER_TEMP/path-bound.txt"
+          test "$(git hash-object formal/drain-history-induction.smt2)" = aff1808e208c374749e2fc29fbf1d97d69569d53
+          z3 formal/drain-history-induction.smt2 > "$RUNNER_TEMP/drain-history-proof.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat > "$RUNNER_TEMP/drain-history-expected.txt"
+          diff -u "$RUNNER_TEMP/drain-history-expected.txt" "$RUNNER_TEMP/drain-history-proof.txt"
+          cat "$RUNNER_TEMP/drain-history-proof.txt"
