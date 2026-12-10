@@ -37,7 +37,7 @@ test("tenant handles require private identity and generation fencing", () => {
   assert.match(tenant, /tenant\.phase != Phase::Quiescing/);
 });
 
-test("all post-admission execution errors reach Store retirement", () => {
+test("all post-admission errors close admission and retire only drained Stores", () => {
   const start = tenant.indexOf("pub fn invoke(");
   const end = tenant.indexOf("pub fn begin_shutdown(", start);
   assert.ok(start >= 0 && end > start);
@@ -63,7 +63,12 @@ test("all post-admission execution errors reach Store retirement", () => {
     assert.ok(position > prior, "missing or misordered fallible step: " + stage);
     prior = position;
   }
-  assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\)/);
+  // Faults close admission immediately; physical retirement is conditional.
+  // Require the whole failure block, not an unconditional removal.
+  assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*tenant\.durable\.quiesce\(\);\s*tenant\.phase = Phase::Quiescing;\s*if tenant\.ownership_drained\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\);\s*\}\s*\}\s*outcome/);
+  assert.equal([...invoke.matchAll(/self\.tenants\.remove\(&handle\.id\)/g)].length, 1);
+  assert.match(tenant, /fn ownership_drained\(&self\) -> bool\s*\{\s*#\[cfg\(unix\)\]\s*if self\.pending_read\.is_some\(\)\s*\{\s*return false;\s*\}\s*self\.durable\.drained\(\) && self\.completions\.is_empty\(\)\s*\}/);
+  assert.match(tenant, /if !tenant\.ownership_drained\(\)\s*\{\s*return Err\("tenant has unretired queue work or external completion owners"\.into\(\)\);\s*\}/);
   assert.ok(invoke.indexOf("let outcome =") < invoke.indexOf("if outcome.is_err()"));
   assert.match(invoke, /\n        outcome\n/);
 });
