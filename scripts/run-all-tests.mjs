@@ -1,10 +1,12 @@
-// Run ordinary Node tests and required fixture/compiler-dependent suites separately.
-// Do not count required fixture tests as skipped or substitute a mock reducer.
+// Run the ordinary Node tests plus all fixture-dependent terminal-drain tests.
+// Do not count the fixture tests as skipped or fall back to a mock reducer.
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
+const root = fileURLToPath(new URL('../', import.meta.url));
 const fixtureTests = [
   'tests/actor-terminal-drain-wasm.test.mjs',
   'tests/supervisor-stop-terminal-drain.test.mjs',
@@ -15,15 +17,17 @@ const fixtureTests = [
 const deliveryTest = 'tests/attoxp-delivery-v1.test.mjs';
 const required = new Set([...fixtureTests, deliveryTest]);
 const all = ['tests', 'src'].flatMap(dir =>
-  readdirSync(dir).filter(name => name.endsWith('.test.mjs')).sort()
-    .map(name => join(dir, name)));
+  readdirSync(join(root, dir)).filter(name => name.endsWith('.test.mjs')).sort()
+    .map(name => `${dir}/${name}`));
 for (const file of required) {
   if (!all.includes(file)) throw new Error('Missing required fixture test: ' + file);
 }
+const ordinary = all.filter(file => !required.has(file));
+if (!ordinary.length) throw new Error('Ordinary test inventory empty');
 let failed = false;
 function run(label, executable, args) {
   console.log('[test-suite] ' + label);
-  const result = spawnSync(executable, args, { stdio: 'inherit' });
+  const result = spawnSync(executable, args, { cwd: root, stdio: 'inherit' });
   if (result.error || result.status !== 0) {
     console.error('[test-suite] FAILED ' + label, result.error ?? result.signal ?? result.status);
     failed = true;
@@ -43,12 +47,9 @@ try {
   } else {
     console.error('[test-suite] All five terminal-drain fixture tests NOT_EXECUTED');
   }
-  // This reviewed compiler pin belongs only to the delivery test. Other
-  // compiler-backed tests retain their own provenance and opt-in requirements.
+  // Compiler evidence is mandatory and scoped to this child only.
   run(deliveryTest, 'bash', ['scripts/with-attoxp-llvm-compiler.sh', process.execPath, '--test', deliveryTest]);
-  run('ordinary Node test discovery', process.execPath, [
-    '--test', ...all.filter(file => !required.has(file)),
-  ]);
+  run('ordinary Node test discovery', process.execPath, ['--test', ...ordinary]);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

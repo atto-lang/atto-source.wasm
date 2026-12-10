@@ -1,0 +1,40 @@
+name: Terminal drain full-width domain verification
+on:
+  pull_request:
+    paths:
+      - 'runtime/actor_terminal_drain.c'
+      - 'tests/terminal-drain-domain.test.mjs'
+      - 'verification/terminal-drain-domain.smt2'
+      - '.github/workflows/terminal-drain-domain.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install test tools
+        run: sudo apt-get update -qq && sudo apt-get install -y clang lld z3
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Execute exact reducer and abstract bit-vector model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object runtime/actor_terminal_drain.c)" = 133b922456f5fbfdb95a70ba00b71d22303823c3
+          test "$(git hash-object tests/terminal-drain-domain.test.mjs)" = 43fdc62e4a297351cc3d71d14f586fb95ce44158
+          test "$(git hash-object verification/terminal-drain-domain.smt2)" = 8c3707ccf698e5aa05641e2d21a19086a0d116fc
+          node --test tests/terminal-drain-domain.test.mjs | tee "$RUNNER_TEMP/drain-domain.tap"
+          grep -Fx '# DRAIN_DOMAIN_PASS admitted=6 rejected=65530 wide=7905 refund=271' "$RUNNER_TEMP/drain-domain.tap"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/drain-domain.tap"
+          z3 verification/terminal-drain-domain.smt2 > "$RUNNER_TEMP/drain-domain.solver"
+          printf '%s\n' unsat unsat sat sat sat | diff - "$RUNNER_TEMP/drain-domain.solver"
