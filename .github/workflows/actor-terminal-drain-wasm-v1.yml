@@ -9,6 +9,8 @@ on:
       - 'tests/supervisor-stop-terminal-drain.test.mjs'
       - 'tests/supervisor-stop-drain-fixedpoint.test.mjs'
       - 'tests/supervisor-stop-physical-receipt.test.mjs'
+      - 'tests/supervisor-stop-node-worker.test.mjs'
+      - 'src/node-worker-stop-lifecycle.mjs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -42,8 +44,9 @@ jobs:
           grep -Fxq 'PASS STOP_DRAIN_FIXEDPOINT states=128 edges=3328 accepted=296 rejected=3032 refund_probes=24' "$RUNNER_TEMP/fixedpoint.txt"
           test "$(git hash-object tests/supervisor-stop-physical-receipt.test.mjs)" = 6dc77a9df41f3b95555eb631947e753b1d2e479b
           node tests/supervisor-stop-physical-receipt.test.mjs "$RUNNER_TEMP/drain.wasm"
+          node tests/supervisor-stop-node-worker.test.mjs "$RUNNER_TEMP/drain.wasm"
           for testfile in tests/supervisor-stop-*.test.mjs; do
-            if [ "$testfile" != "tests/supervisor-stop-terminal-drain.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-drain-fixedpoint.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-physical-receipt.test.mjs" ]; then
+            if [ "$testfile" != "tests/supervisor-stop-terminal-drain.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-drain-fixedpoint.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-physical-receipt.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-node-worker.test.mjs" ]; then
               node --test "$testfile"
             fi
           done
