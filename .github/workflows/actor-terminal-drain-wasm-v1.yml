@@ -8,6 +8,7 @@ on:
       - 'src/supervisor-stop-ledger.mjs'
       - 'tests/supervisor-stop-terminal-drain.test.mjs'
       - 'tests/supervisor-stop-drain-fixedpoint.test.mjs'
+      - 'tests/supervisor-stop-physical-receipt.test.mjs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,15 +33,17 @@ jobs:
           sha256sum "$RUNNER_TEMP/drain.wasm"
           node tests/actor-terminal-drain-wasm.test.mjs "$RUNNER_TEMP/drain.wasm" | tee "$RUNNER_TEMP/drain.txt"
           grep -Fxq 'PASS WASM_TERMINAL_DRAIN histories=279936 transitions=1959552 checks=7838208 invalid=42 reachable=7 edges=42' "$RUNNER_TEMP/drain.txt"
-          test "$(git hash-object src/supervisor-stop-ledger.mjs)" = 81647bb5f6221119a36f239832b3428b65067422
+          test "$(git hash-object src/supervisor-stop-ledger.mjs)" = 44ce102ed1df49b27317a5c938f284147942bf1e
           test "$(git hash-object tests/supervisor-stop-terminal-drain.test.mjs)" = 85def38508a1db886a353591f741c9a946f2e6eb
           node tests/supervisor-stop-terminal-drain.test.mjs "$RUNNER_TEMP/drain.wasm" | tee "$RUNNER_TEMP/composition.txt"
           grep -Fxq 'PASS STOP_DRAIN_COMPOSITION histories=46656 transitions=279936 checks=1457295 confirmed=347 quarantined=10098 retained=46309' "$RUNNER_TEMP/composition.txt"
           test "$(git hash-object tests/supervisor-stop-drain-fixedpoint.test.mjs)" = 4ea2e7925ac7aef16dc2b2d4e9976cda59d07606
           node tests/supervisor-stop-drain-fixedpoint.test.mjs "$RUNNER_TEMP/drain.wasm" | tee "$RUNNER_TEMP/fixedpoint.txt"
           grep -Fxq 'PASS STOP_DRAIN_FIXEDPOINT states=128 edges=3328 accepted=296 rejected=3032 refund_probes=24' "$RUNNER_TEMP/fixedpoint.txt"
+          test "$(git hash-object tests/supervisor-stop-physical-receipt.test.mjs)" = 6dc77a9df41f3b95555eb631947e753b1d2e479b
+          node tests/supervisor-stop-physical-receipt.test.mjs "$RUNNER_TEMP/drain.wasm"
           for testfile in tests/supervisor-stop-*.test.mjs; do
-            if [ "$testfile" != "tests/supervisor-stop-terminal-drain.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-drain-fixedpoint.test.mjs" ]; then
+            if [ "$testfile" != "tests/supervisor-stop-terminal-drain.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-drain-fixedpoint.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-physical-receipt.test.mjs" ]; then
               node --test "$testfile"
             fi
           done
