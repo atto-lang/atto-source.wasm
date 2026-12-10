@@ -1,0 +1,51 @@
+name: Q15 pair SIMD cross-target qualification
+on:
+  pull_request:
+    paths:
+      - 'tests/q15-pair-cross-target.c'
+      - 'tests/run-q15-cross-target.sh'
+      - 'formal/q15-reduction.smt2'
+      - '.github/workflows/q15-pair-cross-target.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/q15-pair-cross-target.c'
+      - 'tests/run-q15-cross-target.sh'
+      - 'formal/q15-reduction.smt2'
+      - '.github/workflows/q15-pair-cross-target.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Install native and Wasm reference toolchain
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang lld z3
+      - name: Execute exact pair references and mathematical model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/q15-pair-cross-target.c)" = 011da02aeb6d475e86a15732ff6100b41a0bf0ae
+          test "$(git hash-object tests/run-q15-cross-target.sh)" = c7b243211854f0fc43c41b329dfafdae791fe659
+          test "$(git hash-object formal/q15-reduction.smt2)" = 695802814f2abb3f40d2581ecb4adc763cf60b2a
+          clang --version
+          node --version
+          z3 --version
+          bash tests/run-q15-cross-target.sh | tee "$RUNNER_TEMP/q15-pair.txt"
+          printf '%s\n' 'native SSE2 O0 checks=339685' 'Wasm SIMD O0 checks=339685' 'native SSE2 O2 checks=339685' 'Wasm SIMD O2 checks=339685' 'native ASan/UBSan checks=339685' 'both naive sign-extension mutants rejected; reference-only parity PASS' > "$RUNNER_TEMP/q15-expected.txt"
+          diff -u "$RUNNER_TEMP/q15-expected.txt" "$RUNNER_TEMP/q15-pair.txt"
+          z3 formal/q15-reduction.smt2 > "$RUNNER_TEMP/q15-solver.txt"
+          printf '%s\n' sat unsat unsat unsat unsat sat sat sat sat unsat unsat sat | diff - "$RUNNER_TEMP/q15-solver.txt"
+          cat "$RUNNER_TEMP/q15-solver.txt"
