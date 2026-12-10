@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadTerminalDrainModule } from './fixtures/terminal-drain-module.mjs';
+import {readFileSync} from 'node:fs';
 import {SupervisorStopLedger} from '../src/supervisor-stop-ledger.mjs';
 
-const module = await loadTerminalDrainModule();
+const module = await WebAssembly.compile(readFileSync(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const wasm = await WebAssembly.instantiate(module);
 // A host-only verifier is provided by the embedding runtime, never by guest code.

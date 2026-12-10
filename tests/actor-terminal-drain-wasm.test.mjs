@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { loadTerminalDrainModule } from './fixtures/terminal-drain-module.mjs';
-const module = await loadTerminalDrainModule();
+import { readFileSync } from 'node:fs';
+const module = await WebAssembly.compile(readFileSync(process.argv[2]));
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const { actor_terminal_drain_step: step, actor_terminal_drain_refundable: refundable } = (await WebAssembly.instantiate(module)).exports;
 const table = [[1,-1,-1,-1,-1,-1],[-1,2,5,-1,-1,-1],[-1,-1,-1,3,-1,-1],[-1,-1,-1,-1,4,5],[-1,-1,-1,-1,-1,-1],[-1,-1,-1,-1,-1,-1]];
