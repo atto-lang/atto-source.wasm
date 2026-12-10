@@ -1,0 +1,20 @@
+name: Supervisor observation Wasm host reference
+on:
+  pull_request:
+    paths:
+      - 'verification/supervisor-observation/**'
+      - '.github/workflows/supervisor-observation-wasm-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: |
+          cd verification/supervisor-observation
+          clang --target=wasm32 -std=c17 -ffreestanding -Wall -Wextra -Werror -nostdlib -Wl,--no-entry -Wl,--export=admit -O2 reference.c -o /tmp/reference.wasm
+          node verify.mjs /tmp/reference.wasm

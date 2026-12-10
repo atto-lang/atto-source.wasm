@@ -1,0 +1,27 @@
+name: Shared scalar Wasm browser consumer
+on:
+  pull_request:
+    paths: ['fixtures/incremental-scalar-call-order-v1.json','tests/shared-scalar-consumer.mjs','src/**','.github/workflows/shared-scalar-consumer.yml']
+permissions: {contents: read}
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Fetch pinned public compiler and execute consumer corpus
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          producer="$RUNNER_TEMP/producer"
+          git init "$producer"
+          git -C "$producer" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git 4dc81b9a38969351b4a68877c512eebee732e059
+          git -C "$producer" checkout --detach FETCH_HEAD
+          test "$(git -C "$producer" rev-parse HEAD)" = 4dc81b9a38969351b4a68877c512eebee732e059
+          test "$(git -C "$producer" rev-parse HEAD^{tree})" = 6c3cf91dd48a0c33bd779efddd46cf980e2440ae
+          test "$(git hash-object fixtures/incremental-scalar-call-order-v1.json)" = db5f2bdce2878ea7b1376b62cbb2b6ef930da61b
+          cargo build --locked --manifest-path "$producer/Cargo.toml" --bin attoc
+          node tests/shared-scalar-consumer.mjs "$producer/target/debug/attoc"
