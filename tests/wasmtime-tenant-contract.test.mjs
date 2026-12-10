@@ -37,7 +37,7 @@ test("tenant handles require private identity and generation fencing", () => {
   assert.match(tenant, /tenant\.phase != Phase::Quiescing/);
 });
 
-test("all post-admission execution errors reach Store retirement", () => {
+test("all post-admission execution errors quiesce before ownership-gated Store retirement", () => {
   const start = tenant.indexOf("pub fn invoke(");
   const end = tenant.indexOf("pub fn begin_shutdown(", start);
   assert.ok(start >= 0 && end > start);
@@ -63,7 +63,43 @@ test("all post-admission execution errors reach Store retirement", () => {
     assert.ok(position > prior, "missing or misordered fallible step: " + stage);
     prior = position;
   }
-  assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\)/);
+  // Faults close admission immediately, but outstanding physical or queue
+  // ownership must prevent Store retirement. An unconditional remove is unsafe.
+  const faultReturn = invoke.indexOf("\n        outcome\n", retirement);
+  assert.ok(faultReturn > retirement);
+  const path = invoke.slice(retirement, faultReturn).trim();
+  const guardedRetirement = /^if outcome\.is_err\(\)\s*\{\s*tenant\.durable\.quiesce\(\);\s*tenant\.phase = Phase::Quiescing;\s*if tenant\.ownership_drained\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\);\s*\}\s*\}$/;
+  assert.match(path, guardedRetirement);
+  const oStart = tenant.indexOf("fn ownership_drained(");
+  const oEnd = tenant.indexOf("\n    }", oStart);
+  assert.ok(oStart >= 0 && oEnd > oStart);
+  const predicate = tenant.slice(oStart, oEnd + 6).trim();
+  const ownership = /^fn ownership_drained\(&self\)\s*->\s*bool\s*\{\s*#\[cfg\(unix\)\]\s*if self\.pending_read\.is_some\(\)\s*\{\s*return false;\s*\}\s*self\.durable\.drained\(\)\s*&&\s*self\.completions\.is_empty\(\)\s*\}$/;
+  assert.match(predicate, ownership);
+  for (const mutant of [
+    path.replace("tenant.durable.quiesce();", ""),
+    path.replace("tenant.phase = Phase::Quiescing;", ""),
+    path.replace("if tenant.ownership_drained()", "if !tenant.ownership_drained()"),
+    path.replace("if tenant.ownership_drained() {", "{"),
+    path.replace("self.tenants.remove(&handle.id);", ""),
+    "if outcome.is_err() { self.tenants.remove(&handle.id); }",
+  ]) {
+    assert.notEqual(mutant, path);
+    assert.doesNotMatch(mutant, guardedRetirement);
+  }
+  for (const mutant of [
+    predicate.replace("if self.pending_read.is_some() { return false; }", ""),
+    predicate.replace("self.durable.drained() && ", ""),
+    predicate.replace(" && self.completions.is_empty()", ""),
+    predicate.replace("&&", "||"),
+    predicate.replace("return false;", "return true;"),
+  ]) {
+    assert.notEqual(mutant, predicate);
+    assert.doesNotMatch(mutant, ownership);
+  }
+  // Native execution must still independently prove the dual-obligation lifecycle.
+  assert.match(tenant, /fn verify_dual_obligation_lifecycle/);
+  assert.match(main, /registry\.verify_dual_obligation_lifecycle\(fuel\)\?/);
   assert.ok(invoke.indexOf("let outcome =") < invoke.indexOf("if outcome.is_err()"));
   assert.match(invoke, /\n        outcome\n/);
 });
