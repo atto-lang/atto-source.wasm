@@ -1,7 +1,7 @@
 name: Actual JS host multi-pool ledger parity
 on:
   pull_request:
-    paths: ['src/multi-pool-reservation-ledger-v1.mjs','tests/multi-pool-reservation-ledger-v1.mjs','tests/multi-pool-retirement-boundary.mjs','tests/multi-pool-stale-successor.mjs','verification/multi-pool-trace-oracle.mjs','.github/workflows/multi-pool-ledger-v1.yml']
+    paths: ['src/multi-pool-reservation-ledger-v1.mjs','tests/multi-pool-reservation-ledger-v1.mjs','tests/multi-pool-retirement-boundary.mjs','tests/multi-pool-stale-successor.mjs','tests/multi-pool-reentry-atomicity.mjs','verification/multi-pool-trace-oracle.mjs','verification/multi-pool-reentry.smt2','.github/workflows/multi-pool-ledger-v1.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,4 +31,18 @@ jobs:
           actual="$(timeout 60s node tests/multi-pool-stale-successor.mjs)"
           printf '%s\n' "$actual"
           test "$actual" = 'MULTIPOOL_STALE_SUCCESSOR_PASS rounds=128'
+          test "$(git hash-object tests/multi-pool-reentry-atomicity.mjs)" = "$(git rev-parse HEAD:tests/multi-pool-reentry-atomicity.mjs)"
+          actual="$(timeout 60s node tests/multi-pool-reentry-atomicity.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = 'MULTIPOOL_REENTRY_ATOMICITY_PASS cases=288'
           echo MULTIPOOL_JS_PASS histories=164100 transitions=664600
+      - name: Replay abstract reentry obligations and defective controls
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/multi-pool-reentry.smt2)" = '2370121bfa2ff55b73cd04ac82988764c0bfaa28'
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 -version
+          timeout 30s z3 -smt2 verification/multi-pool-reentry.smt2 | tee "$RUNNER_TEMP/reentry-smt"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/reentry-smt"
+          echo MULTIPOOL_REENTRY_MODEL_PASS unsat=4 sat=2
