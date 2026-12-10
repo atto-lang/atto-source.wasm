@@ -44,6 +44,12 @@ import { appendFileSync } from 'node:fs';
 assert.equal(process.env.ATTO_TEST_DELIVERY_ONLY, '1');
 appendFileSync('observed.txt', 'delivery\\n');
 ` + (kind === 'delivery-fails' ? '\nprocess.exitCode = 11;\n' : ''));
+  if (kind !== 'missing-queue') writeFileSync(join(root, 'tests', 'queue-delivery-v1.test.mjs'),
+    `import assert from 'node:assert/strict';
+import { appendFileSync } from 'node:fs';
+assert.equal(process.env.ATTO_TEST_DELIVERY_ONLY, '1');
+appendFileSync('observed.txt', 'queue\\n');
+` + (kind === 'queue-fails' ? '\nprocess.exitCode = 12;\n' : ''));
   if (kind !== 'empty-ordinary') writeFileSync(join(root, 'src', 'ordinary.test.mjs'), ordinaryBody +
     (kind === 'ordinary-fails' ? '\nprocess.exitCode = 9;\n' : ''));
   if (kind === 'compile-fails') writeFileSync(join(root, 'runtime/actor_terminal_drain.c'), '#error controlled compile failure\n');
@@ -59,20 +65,20 @@ appendFileSync('observed.txt', 'delivery\\n');
   assert.equal(result.status, ['pass', 'foreign-cwd'].includes(kind) ? 0 : 1, result.stdout + result.stderr);
   assert.deepEqual(readdirSync(join(root, 'scratch')), [], 'compiled fixture temporary directory leaked');
   const observedPath = join(root, 'observed.txt');
-  if (kind === 'missing' || kind === 'missing-delivery' || kind === 'empty-ordinary') {
+  if (kind === 'missing' || kind === 'missing-delivery' || kind === 'missing-queue' || kind === 'empty-ordinary') {
     assert.match(result.stderr, kind === 'empty-ordinary' ? /Ordinary test inventory empty/ : /Missing required fixture test/);
     assert.throws(() => readFileSync(observedPath), { code: 'ENOENT' });
   } else {
     const observed = readFileSync(observedPath, 'utf8').trim().split('\n').sort();
-    const expected = kind === 'compile-fails' ? ['delivery', 'ordinary'] :
-      ['delivery', 'ordinary', ...fixtureNames.map(name => name + '.test.mjs')].sort();
+    const expected = kind === 'compile-fails' ? ['delivery', 'ordinary', 'queue'] :
+      ['delivery', 'ordinary', 'queue', ...fixtureNames.map(name => name + '.test.mjs')].sort();
     assert.deepEqual(observed, expected, 'wrong lane execution or duplicate invocation');
     if (kind === 'compile-fails') assert.match(result.stderr, /All five terminal-drain fixture tests NOT_EXECUTED/);
     if (kind === 'fixture-fails') assert.match(result.stderr, /FAILED tests\/actor-terminal-drain-wasm/);
-    if (kind === 'delivery-fails') assert.match(result.stderr, /FAILED tests\/attoxp-delivery-v1/);
+    if (kind === 'delivery-fails' || kind === 'queue-fails') assert.match(result.stderr, /FAILED tests\/attoxp-delivery-v1/);
     if (kind === 'ordinary-fails') assert.match(result.stderr, /FAILED ordinary Node test discovery/);
   }
 }
-for (const kind of ['pass', 'foreign-cwd', 'empty-ordinary', 'missing', 'missing-delivery', 'compile-fails', 'delivery-fails', 'fixture-fails', 'ordinary-fails']) {
+for (const kind of ['pass', 'foreign-cwd', 'empty-ordinary', 'missing', 'missing-delivery', 'missing-queue', 'compile-fails', 'delivery-fails', 'queue-fails', 'fixture-fails', 'ordinary-fails']) {
   test('full-suite dispatcher: ' + kind, t => runScenario(t, kind));
 }

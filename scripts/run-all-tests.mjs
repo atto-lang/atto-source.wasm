@@ -15,7 +15,8 @@ const fixtureTests = [
   'tests/supervisor-stop-node-worker.test.mjs',
 ];
 const deliveryTest = 'tests/attoxp-delivery-v1.test.mjs';
-const required = new Set([...fixtureTests, deliveryTest]);
+const queueDeliveryTest = 'tests/queue-delivery-v1.test.mjs';
+const required = new Set([...fixtureTests, deliveryTest, queueDeliveryTest]);
 const all = ['tests', 'src'].flatMap(dir =>
   readdirSync(join(root, dir)).filter(name => name.endsWith('.test.mjs')).sort()
     .map(name => `${dir}/${name}`));
@@ -48,7 +49,7 @@ try {
     console.error('[test-suite] All five terminal-drain fixture tests NOT_EXECUTED');
   }
   // Compiler evidence is mandatory and scoped to this child only.
-  run(deliveryTest, 'bash', ['scripts/with-attoxp-llvm-compiler.sh', process.execPath, '--test', deliveryTest]);
+  run(deliveryTest, 'bash', ['scripts/with-attoxp-llvm-compiler.sh', process.execPath, '--test', deliveryTest, queueDeliveryTest]);
   run('ordinary Node test discovery', process.execPath, ['--test', ...ordinary]);
 } finally {
   rmSync(work, { recursive: true, force: true });
