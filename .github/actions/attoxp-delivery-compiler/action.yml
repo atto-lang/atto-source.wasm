@@ -1,0 +1,28 @@
+name: Build pinned public AttoXP delivery compiler
+description: Supply only delivery-test compiler evidence, without credentials or changing other compiler test lanes.
+runs:
+  using: composite
+  steps:
+    - name: Build reviewed public LLVM source and bind delivery-only evidence
+      shell: bash
+      run: |
+        set -euo pipefail
+        : "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}"
+        export GIT_TERMINAL_PROMPT=0
+        work=$(mktemp -d "$RUNNER_TEMP/attoxp-delivery.XXXXXXXX")
+        git init "$work/llvm"
+        git -C "$work/llvm" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git 05a09fc1f66b26ce890e14dd85369ed4e289c989
+        git -C "$work/llvm" checkout --detach FETCH_HEAD
+        test "$(git -C "$work/llvm" rev-parse HEAD)" = 05a09fc1f66b26ce890e14dd85369ed4e289c989
+        test "$(git -C "$work/llvm" rev-parse 'HEAD^{tree}')" = ac9083bd212aa2e000d0715c4dab6b80a5f4b22b
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
+        cmake -G Ninja -S "$work/llvm" -B "$work/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+        cmake --build "$work/build" --target oreslang-llvmc --parallel 2
+        git -C "$work/llvm" diff --exit-code HEAD --
+        compiler="$work/build/oreslang-llvmc"
+        test -f "$compiler" && test -x "$compiler" && test ! -L "$compiler"
+        digest=$(sha256sum "$compiler" | cut -d' ' -f1)
+        [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+        printf '%s\n' "ATTOXP_DELIVERY_LLVM_COMPILER=$compiler" "ATTOXP_DELIVERY_LLVM_COMPILER_SHA256=$digest" "ATTOXP_DELIVERY_LLVM_SOURCE_SHA=05a09fc1f66b26ce890e14dd85369ed4e289c989" >> "$GITHUB_ENV"
+        printf 'ATTOXP_DELIVERY_COMPILER_BUILT source=%s tree=%s binary_sha256=%s\n' 05a09fc1f66b26ce890e14dd85369ed4e289c989 ac9083bd212aa2e000d0715c4dab6b80a5f4b22b "$digest"
