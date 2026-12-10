@@ -1,0 +1,33 @@
+name: Director Node Worker STOP physical receipt gate
+on:
+  pull_request:
+    paths:
+      - 'src/node-worker-stop-lifecycle.mjs'
+      - 'src/supervisor-stop-ledger.mjs'
+      - 'runtime/actor_terminal_drain.c'
+      - 'tests/supervisor-stop-node-worker.test.mjs'
+      - '.github/workflows/director-node-worker-stop-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  node-worker-stop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact Node Worker termination and resource receipts
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object runtime/actor_terminal_drain.c)" = 133b922456f5fbfdb95a70ba00b71d22303823c3
+          test "$(git hash-object src/supervisor-stop-ledger.mjs)" = 44ce102ed1df49b27317a5c938f284147942bf1e
+          test "$(git hash-object src/node-worker-stop-lifecycle.mjs)" = 4ffbb094e0792ddd9e93f19d801b93f8b2671c50
+          test "$(git hash-object tests/supervisor-stop-node-worker.test.mjs)" = 73d18d9e89c06fe4384eb7dbbb1cfa38924b153e
+          clang --target=wasm32-unknown-unknown -std=c17 -Wall -Wextra -Werror -O2 -nostdlib -Wl,--no-entry -Wl,--export=actor_terminal_drain_step -Wl,--export=actor_terminal_drain_refundable runtime/actor_terminal_drain.c -o "$RUNNER_TEMP/drain.wasm"
+          node tests/supervisor-stop-node-worker.test.mjs "$RUNNER_TEMP/drain.wasm"
