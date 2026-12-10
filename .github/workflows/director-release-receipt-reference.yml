@@ -1,0 +1,42 @@
+name: Director release receipt Wasm reference
+on:
+  pull_request:
+    paths:
+      - 'verification/director-release-receipt/**'
+      - '.github/workflows/director-release-receipt-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Execute freestanding Wasm and independent lifecycle model
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          src=verification/director-release-receipt/wasm_release_ref.c
+          model=verification/director-release-receipt/release_model.mjs
+          test "$(git hash-object "$src")" = 992fe2f96d4368dcb7e11d3c9b64077ca69d21b8
+          test "$(git hash-object "$model")" = 6a1b77c5009fb9f55147453da916e9c55d94d290
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          clang --version
+          node --version
+          for opt in O0 O3; do
+            clang --target=wasm32 -std=c11 -Wall -Wextra -Werror -pedantic "-$opt" -nostdlib -Wl,--no-entry -Wl,--export=reset -Wl,--export=step -Wl,--export=snapshot "$src" -o "$work/release-$opt.wasm"
+          done
+          node "$model" "$work/release-O0.wasm" "$work/release-O3.wasm" | tee "$work/results"
+          grep -Fxq 'PASS RELEASE_MODEL {"states":20,"transitions":260,"accepted":43,"violations":0} wasm_modules=2' "$work/results"
+          test "$(grep -c '^DETECTED ' "$work/results")" = 6
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo "DIRECTOR_WASM_REFERENCE_ONLY=$EXPECTED_HEAD"
