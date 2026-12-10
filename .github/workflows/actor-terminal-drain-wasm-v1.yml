@@ -1,0 +1,31 @@
+name: Wasm actor terminal drain gate
+on:
+  pull_request:
+    paths:
+      - 'runtime/actor_terminal_drain.c'
+      - 'tests/actor-terminal-drain-wasm.test.mjs'
+      - '.github/workflows/actor-terminal-drain-wasm-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  terminal-drain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact source WebAssembly reducer
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object runtime/actor_terminal_drain.c)" = 133b922456f5fbfdb95a70ba00b71d22303823c3
+          test "$(git hash-object tests/actor-terminal-drain-wasm.test.mjs)" = 7f473dfe323696f1d8f270dfe080d77fc1e8f30a
+          clang --target=wasm32-unknown-unknown -std=c17 -Wall -Wextra -Werror -O2 -nostdlib -Wl,--no-entry -Wl,--export=actor_terminal_drain_step -Wl,--export=actor_terminal_drain_refundable runtime/actor_terminal_drain.c -o "$RUNNER_TEMP/drain.wasm"
+          sha256sum "$RUNNER_TEMP/drain.wasm"
+          node tests/actor-terminal-drain-wasm.test.mjs "$RUNNER_TEMP/drain.wasm" | tee "$RUNNER_TEMP/drain.txt"
+          grep -Fxq 'PASS WASM_TERMINAL_DRAIN histories=279936 transitions=1959552 checks=7838208 invalid=42 reachable=7 edges=42' "$RUNNER_TEMP/drain.txt"
