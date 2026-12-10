@@ -1,0 +1,29 @@
+name: Serialized owner completion reference
+on:
+  pull_request:
+    paths:
+      - 'verification/owner-completion-serialized/**'
+      - '.github/workflows/owner-completion-serialized.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head serialized reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          rustup target add --toolchain stable wasm32-unknown-unknown
+          rustc +stable --edition=2021 --crate-type=cdylib -D warnings -C opt-level=3 -C panic=abort --target wasm32-unknown-unknown verification/owner-completion-serialized/owner-completion-wasm.rs -o "$RUNNER_TEMP/pump.wasm"
+          node verification/owner-completion-serialized/test.mjs "$RUNNER_TEMP/pump.wasm" | tee "$RUNNER_TEMP/result"
+          grep -Fx 'OWNER_SERIALIZED_PASS engine=wasm reservations=65536 completions=20000 boundary_cases=3' "$RUNNER_TEMP/result"
+          grep -Fx 'OWNER_SERIALIZED_PASS engine=js reservations=65536 completions=20000 boundary_cases=3' "$RUNNER_TEMP/result"
+          git diff --exit-code HEAD --
