@@ -37,7 +37,23 @@ test("tenant handles require private identity and generation fencing", () => {
   assert.match(tenant, /tenant\.phase != Phase::Quiescing/);
 });
 
-test("all post-admission execution errors reach Store retirement", () => {
+function retirementContract(source){
+ const require=(condition,message)=>{if(!condition)throw Error(message)};
+ function bounded(start,end){
+   const a=source.indexOf(start),b=source.indexOf(end,a+start.length);
+   require(a>=0&&b>a,"missing source boundary "+start);
+   return source.slice(a,b);
+ }
+ const invoke=bounded("pub fn invoke(","pub(crate) fn register_external(");
+ require(/if outcome\.is_err\(\)\s*\{\s*tenant\.durable\.quiesce\(\);\s*tenant\.phase = Phase::Quiescing;\s*if tenant\.ownership_drained\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\);\s*\}\s*\}\s*outcome\s*\}/.test(invoke),"fault must fence and retain debt before retirement");
+ const ownership=bounded("fn ownership_drained(&self)","pub struct TenantRegistry");
+ require(/fn ownership_drained\(&self\) -> bool\s*\{\s*#\[cfg\(unix\)\]\s*if self\.pending_read\.is_some\(\)\s*\{\s*return false;\s*\}\s*self\.durable\.drained\(\) && self\.completions\.is_empty\(\)\s*\}/.test(ownership),"all physical ownership classes must be drained");
+ const destroy=bounded("pub fn destroy(","pub(crate) fn verify_dual_obligation_lifecycle(");
+ require(/if tenant\.phase != Phase::Quiescing\s*\{\s*return Err\([^;]+;\s*\}\s*if !tenant\.ownership_drained\(\)\s*\{\s*return Err\([^;]+;\s*\}/.test(destroy),"explicit destruction must require fence and drained ownership");
+ require(destroy.indexOf("self.tenants.remove(&handle.id);")>destroy.indexOf("if !tenant.ownership_drained()"),"destruction before ownership check");
+}
+
+test("all post-admission execution errors fence and retire only debt-free Stores", () => {
   const start = tenant.indexOf("pub fn invoke(");
   const end = tenant.indexOf("pub fn begin_shutdown(", start);
   assert.ok(start >= 0 && end > start);
@@ -63,7 +79,7 @@ test("all post-admission execution errors reach Store retirement", () => {
     assert.ok(position > prior, "missing or misordered fallible step: " + stage);
     prior = position;
   }
-  assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\)/);
+  retirementContract(tenant);
   assert.ok(invoke.indexOf("let outcome =") < invoke.indexOf("if outcome.is_err()"));
   assert.match(invoke, /\n        outcome\n/);
 });
@@ -129,4 +145,46 @@ test("native AOT smoke uses real nonterminating Wasm guest and contains out-of-f
   assert.match(smoke, /wasmtime_fuel_fixture_initial_turns=ok/);
   assert.match(smoke, /--tenant-fuel-starvation-smoke/);
   assert.match(smoke, /fuel smoke accepted an incorrect AOT digest/);
+});
+
+test("retirement contract rejects missing fence or ownership obligations", () => {
+  const edits = [
+  [
+    "tenant.durable.quiesce();",
+    ""
+  ],
+  [
+    "tenant.phase = Phase::Quiescing;",
+    ""
+  ],
+  [
+    "if tenant.ownership_drained() {",
+    "if true {"
+  ],
+  [
+    "self.durable.drained() && self.completions.is_empty()",
+    "self.durable.drained()"
+  ],
+  [
+    "self.durable.drained() && self.completions.is_empty()",
+    "self.completions.is_empty()"
+  ],
+  [
+    "if self.pending_read.is_some() { return false; }",
+    ""
+  ],
+  [
+    "if !tenant.ownership_drained() {",
+    "if false {"
+  ]
+];
+  const invokeStart = tenant.indexOf("pub fn invoke(");
+  const destroyStart = tenant.indexOf("pub fn destroy(");
+  const boundaries = [invokeStart, invokeStart, invokeStart, 0, 0, 0, destroyStart];
+  for (const [i, [from, to]] of edits.entries()) {
+    const at = tenant.indexOf(from, boundaries[i]);
+    assert.ok(at >= 0, "mutation target missing");
+    const changed = tenant.slice(0, at) + to + tenant.slice(at + from.length);
+    assert.throws(() => retirementContract(changed), "omitted obligation accepted: " + from);
+  }
 });
