@@ -64,3 +64,14 @@ test('mixed-size FIFO, old tickets and byte/slot limits: 118098 traces',()=>{
  }
  console.log('MIXED_ADT_TRACE_PASS|traces=118098|transitions=590490');
 });
+
+test('reservation charges the internal view extent and accepts only ordinary storage',()=>{
+ const m=new Mailbox(1,15),frame=encode({kind:'ok',value:42n});
+ Object.defineProperty(frame,'length',{value:7});
+ Object.defineProperty(frame,Symbol.iterator,{value(){throw new Error('unexpected iterator');}});
+ const t=m.reserve(frame);assert.equal(m.stats().bytes,15);m.commit(t);
+ assert.deepEqual(m.receive(),{kind:'ok',value:42n});assert.equal(m.stats().bytes,0);
+ const before=m.stats();
+ assert.throws(()=>m.reserve(new Uint8Array(new SharedArrayBuffer(7))),RangeError);
+ assert.deepEqual(m.stats(),before);
+});
