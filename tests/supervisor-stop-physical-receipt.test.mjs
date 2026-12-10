@@ -10,11 +10,13 @@ const wasm = await WebAssembly.instantiate(module);
 // This test verifier models independently observed worker-exit and allocator-release
 // facts, not an actual OS/Worker API receipt or cryptographic attestation.
 const issued = new WeakMap();
+const consumed = new WeakSet();
 const verifier = (id, receipt) => {
   const facts = issued.get(receipt);
   return !!facts && facts.actorId === id.actorId &&
     facts.incarnation === id.incarnation &&
-    facts.workerExited === true && facts.resourcesReleased === true;
+    facts.workerExited === true && facts.resourcesReleased === true &&
+    !consumed.has(receipt) && (consumed.add(receipt), true);
 };
 const make = (capacity=1) => new SupervisorStopLedger({
   supervisor:'root', group:'workers',capacity,
@@ -65,9 +67,12 @@ test('receipt cannot authorize another actor, generation or ledger',()=>{
   const foreign=second.register({actorId:'a',incarnation:1});
   for(const [l,c] of [[first,a],[first,b],[second,foreign]]) drain(l,c);
   const evidence=receipt('a',1);
+  const secondEvidence=receipt('a',1);
   assert.throws(()=>first.confirm_physical_reclamation(b,evidence),/not verified/);
   first.confirm_physical_reclamation(a,evidence);
   assert.throws(()=>second.confirm_physical_reclamation(foreign,evidence),/replayed|not verified/);
+  // A different receipt is valid only for the matching physical generation.
+  second.confirm_physical_reclamation(foreign,secondEvidence);
   // A verifier shared across ledgers must also own global replay protection.
   // This ledger-level set deliberately does not pretend to prevent cross-ledger
   // reuse; production verifier must enforce globally unique receipt consumption.

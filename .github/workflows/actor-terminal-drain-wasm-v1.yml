@@ -40,7 +40,7 @@ jobs:
           test "$(git hash-object tests/supervisor-stop-drain-fixedpoint.test.mjs)" = 4ea2e7925ac7aef16dc2b2d4e9976cda59d07606
           node tests/supervisor-stop-drain-fixedpoint.test.mjs "$RUNNER_TEMP/drain.wasm" | tee "$RUNNER_TEMP/fixedpoint.txt"
           grep -Fxq 'PASS STOP_DRAIN_FIXEDPOINT states=128 edges=3328 accepted=296 rejected=3032 refund_probes=24' "$RUNNER_TEMP/fixedpoint.txt"
-          test "$(git hash-object tests/supervisor-stop-physical-receipt.test.mjs)" = d144217f54eb42060366c3c2349b60500fd5655a
+          test "$(git hash-object tests/supervisor-stop-physical-receipt.test.mjs)" = 6dc77a9df41f3b95555eb631947e753b1d2e479b
           node tests/supervisor-stop-physical-receipt.test.mjs "$RUNNER_TEMP/drain.wasm"
           for testfile in tests/supervisor-stop-*.test.mjs; do
             if [ "$testfile" != "tests/supervisor-stop-terminal-drain.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-drain-fixedpoint.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-physical-receipt.test.mjs" ]; then
