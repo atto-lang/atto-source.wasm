@@ -1,0 +1,71 @@
+name: Terminal drain linked Wasm binary refinement
+on:
+  pull_request:
+    paths:
+      - 'runtime/actor_terminal_drain.c'
+      - 'formal/check-terminal-drain-wasm-binary.py'
+      - '.github/workflows/terminal-drain-wasm-binary.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  refinement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Validate and symbolically execute linked reducer
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object runtime/actor_terminal_drain.c)" = 133b922456f5fbfdb95a70ba00b71d22303823c3
+          test "$(git hash-object formal/check-terminal-drain-wasm-binary.py)" = 40a62644911076cfb0234c00667b80abc18315eb
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld z3
+          clang --version
+          node --version
+          z3 --version
+          work=$(mktemp -d "$RUNNER_TEMP/drain-binary.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          compile() {
+            clang --target=wasm32-unknown-unknown -O2 -nostdlib -Wl,--no-entry -Wl,--export=actor_terminal_drain_step -Wl,--export=actor_terminal_drain_refundable "$1" -o "$2"
+          }
+          validate() {
+            node -e 'if (!WebAssembly.validate(require("fs").readFileSync(process.argv[1]))) process.exit(1)' "$1"
+          }
+          compile runtime/actor_terminal_drain.c "$work/drain.wasm"
+          validate "$work/drain.wasm"
+          python3 formal/check-terminal-drain-wasm-binary.py "$work/drain.wasm" > "$work/drain.smt2"
+          z3 "$work/drain.smt2" > "$work/drain.out"
+          printf '%s\n' unsat unsat > "$work/expected"
+          diff -u "$work/expected" "$work/drain.out"
+          sha256sum "$work/drain.wasm" "$work/drain.smt2"
+          sed 's/return phase == 4;/return phase == 5;/' runtime/actor_terminal_drain.c > "$work/mutant.c"
+          compile "$work/mutant.c" "$work/mutant.wasm"
+          validate "$work/mutant.wasm"
+          python3 formal/check-terminal-drain-wasm-binary.py "$work/mutant.wasm" > "$work/mutant.smt2"
+          z3 "$work/mutant.smt2" > "$work/mutant.out"
+          printf '%s\n' unsat sat > "$work/mutant.expected"
+          diff -u "$work/mutant.expected" "$work/mutant.out"
+          python3 - "$work/drain.wasm" "$work/unsupported.wasm" <<'PY'
+          import sys
+          from pathlib import Path
+          b = Path(sys.argv[1]).read_bytes()
+          old = bytes.fromhex('20 00 41 04 46 0b')
+          if b.count(old) != 1:
+              raise SystemExit('unexpected compiled opcode shape')
+          Path(sys.argv[2]).write_bytes(b.replace(old, bytes.fromhex('20 00 41 04 47 0b')))
+          PY
+          validate "$work/unsupported.wasm"
+          if python3 formal/check-terminal-drain-wasm-binary.py "$work/unsupported.wasm" > "$work/unsupported.smt2"; then
+            echo 'unsupported opcode must fail closed' >&2
+            exit 1
+          fi
+          echo 'PASS WASM_BINARY_REFINEMENT unsat=2 mutant_sat=1 unsupported_rejected=1'
