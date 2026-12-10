@@ -38,11 +38,26 @@ export class SupervisorStopLedger {
   #tickets = new WeakMap();
   #seenActors = new Set();
   #activeTicket = null;
+  #drainStep = null;
+  #receiptVerifier = null;
+  #receiptEvidence = new WeakSet();
 
-  constructor({supervisor, group, capacity = 1024}) {
+  constructor({supervisor, group, capacity = 1024, terminalDrainInstance = null, physicalReceiptVerifier = null}) {
     if (!validId(supervisor) || !validId(group) ||
         !Number.isInteger(capacity) || capacity < 1 || capacity > 65_536)
       throw new TypeError("invalid supervisor/group or bounded CONTROL capacity");
+    // Opt-in trusted host composition. The instance must be the independently
+    // verified, import-free reducer. It is not a physical release authority.
+    if (terminalDrainInstance !== null) {
+      if (!(terminalDrainInstance instanceof WebAssembly.Instance) ||
+          typeof terminalDrainInstance.exports.actor_terminal_drain_step !== "function")
+        throw new TypeError("invalid terminal drain instance");
+      this.#drainStep = terminalDrainInstance.exports.actor_terminal_drain_step;
+    }
+    if (physicalReceiptVerifier !== null &&
+        (this.#drainStep === null || typeof physicalReceiptVerifier !== 'function'))
+      throw new TypeError('physical receipt verifier requires terminal drain and a function');
+    this.#receiptVerifier = physicalReceiptVerifier;
     this.#supervisor = supervisor;
     this.#group = group;
     this.#capacity = capacity;
@@ -66,7 +81,8 @@ export class SupervisorStopLedger {
       supervisor: this.#supervisor,
       group: this.#group,
       actorId, incarnation, phase: "active", ticket: null,
-      turnGeneration: 0, receipt: null, invoked: false
+      turnGeneration: 0, receipt: null, invoked: false,
+      drainPhase: this.#drainStep === null ? null : 0
     });
     this.#residentChildren++;
     return child;
@@ -91,10 +107,53 @@ export class SupervisorStopLedger {
     return Object.freeze({phase, actorId, incarnation});
   }
 
+  // Trusted host events only; never exposed as a guest CONTROL ABI.
+  terminal_drain_event(child, event) {
+    const state = this.#requireChild(child);
+    if (this.#drainStep === null) throw Error("terminal drain not configured");
+    if (state.phase !== "active" || !Number.isInteger(event) || event < 0 || event > 5)
+      return false;
+    const next = this.#drainStep(state.drainPhase, event);
+    if (next === -1) return false;
+    if (!Number.isInteger(next) || next < 0 || next > 5)
+      throw Error("invalid terminal drain transition result");
+    state.drainPhase = next;
+    if (next === 5) state.phase = "quarantined";
+    return true;
+  }
+
+  terminal_drain_phase(child) {
+    return this.#requireChild(child).drainPhase;
+  }
+
+  // The trusted host verifier must independently confirm worker exit and all
+  // charged physical resource release for this exact actor incarnation.
+  // No guest data or standalone STOP bookkeeping constitutes such a receipt.
+  confirm_physical_reclamation(child, evidence) {
+    const state = this.#requireChild(child);
+    if (this.#receiptVerifier === null)
+      throw Error('physical receipt verifier not configured');
+    if (state.phase !== 'active' || state.drainPhase !== 4)
+      throw Error('confirmed terminal drain required before physical receipt');
+    if (evidence === null || typeof evidence !== 'object' ||
+        this.#receiptEvidence.has(evidence))
+      throw Error('invalid or replayed physical receipt');
+    if (this.#receiptVerifier(Object.freeze({
+      actorId: state.actorId, incarnation: state.incarnation
+    }), evidence) !== true)
+      throw Error('physical termination and reclamation not verified');
+    this.#receiptEvidence.add(evidence);
+    state.phase = 'finalized';
+  }
+
   assert_physically_finalized(child) {
     const state = this.#requireChild(child);
+    if (this.#receiptVerifier !== null)
+      throw Error('physical receipt required; legacy assertion disabled');
     if (state.phase !== "active")
       throw Error("duplicate or stale physical finalization");
+    if (this.#drainStep !== null && state.drainPhase !== 4)
+      throw Error("physical finalization requires confirmed terminal drain");
     state.phase = "finalized";
   }
 
