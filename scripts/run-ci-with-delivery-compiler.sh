@@ -15,6 +15,9 @@ git -C "$work/source" -c credential.helper= fetch --no-tags --depth=1 https://gi
 git -C "$work/source" checkout --detach FETCH_HEAD
 test "$(git -C "$work/source" rev-parse HEAD)" = 05a09fc1f66b26ce890e14dd85369ed4e289c989
 test "$(git -C "$work/source" rev-parse 'HEAD^{tree}')" = ac9083bd212aa2e000d0715c4dab6b80a5f4b22b
+export ORESLANG_LLVM_SOURCE_SHA="$(git -C "$work/source" rev-parse HEAD)"
+export ORESLANG_LLVM_SOURCE_TREE="$(git -C "$work/source" rev-parse 'HEAD^{tree}')"
+printf 'ATTOXP_LLVM_SOURCE_HEAD_TREE=%s %s\n' "$ORESLANG_LLVM_SOURCE_SHA" "$ORESLANG_LLVM_SOURCE_TREE"
 cmake -G Ninja -S "$work/source" -B "$work/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
 cmake --build "$work/build" --target oreslang-llvmc --parallel 2
 export ORESLANG_LLVM_COMPILER="$work/build/oreslang-llvmc"

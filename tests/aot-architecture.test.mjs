@@ -106,7 +106,14 @@ test("AOT CI covers merged main, architecture changes, and the exact Rust toolch
   assert.match(workflow,/WASM_AOT_SOURCE_TREE=/);
   assert.match(workflow,/node-version: '22'/);
   assert.match(workflow,/node --test tests\/aot-architecture\.test\.mjs tests\/real-aot-gate\.test\.mjs/);
-  assert.match(workflow,/name: Run full WebAssembly scalar and shared-contract suite\n        run: npm test/);
+  assert.match(workflow,/name: Run full WebAssembly scalar and shared-contract suite\n        run: bash scripts\/run-ci-with-delivery-compiler\.sh npm test\n/);
+  assert.match(workflow,/sudo apt-get (?:update && )?install -y clang llvm-dev lld cmake ninja-build/);
+  const compilerWrapper=source("scripts/run-ci-with-delivery-compiler.sh");
+  assert.match(compilerWrapper,/^set -euo pipefail$/m);
+  assert.match(compilerWrapper,/^export ORESLANG_LLVM_SOURCE_SHA="\$\(git -C "\$work\/source" rev-parse HEAD\)"$/m);
+  assert.match(compilerWrapper,/^export ORESLANG_LLVM_SOURCE_TREE="\$\(git -C "\$work\/source" rev-parse 'HEAD\^\{tree\}'\)"$/m);
+  assert.match(compilerWrapper,/^export ORESLANG_LLVM_COMPILER_SHA256="\$\(sha256sum /m);
+  assert.match(compilerWrapper,/^"\$@"$/m);
   assert.ok(workflow.indexOf('name: Install LLVM wasm32 linker') <
     workflow.indexOf('name: Run full WebAssembly scalar and shared-contract suite'),
     'full Wasm scalar suite requires installed LLVM linker');
