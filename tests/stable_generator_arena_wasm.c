@@ -6,8 +6,8 @@ typedef unsigned long long V;
 #define NIL (-1)
 static struct Slot { U off,n,req,g; int p,q,fp,fq,indexed; } a[N];
 static unsigned char bytes[MAX_BYTES];
-static int heads[17],vac[N],cap,empty,first,last;
-static U limit,tail=8,live,requested,mask,gen;
+static int heads[17],vac[N],cap,empty,first=NIL,last=NIL;
+static U limit=8,tail=8,live,requested,mask,gen;
 static V incarnation,output;
 static void check(int ok){if(!ok)__builtin_trap();}
 static int cls(U n){check(n>=56&&n<=184&&n%8==0);return (int)((n-56)/8);}
@@ -22,7 +22,7 @@ V allocate(U c){if(!incarnation||c>16||gen==~0U)return 0;U n=56+8*c,eligible=mas
 int close_receipt(V arena,V receipt){int i=resolve(arena,receipt);if(i<0)return 0;struct Slot *e=&a[i];for(U j=e->off;j<e->off+e->n;j++)bytes[j]=0;live-=e->n;requested-=e->req;e->req=e->g=0;int p=e->p;if(p>=0&&!a[p].req&&a[p].n+e->n<=184){remove_free(p);merge(p,i);i=p;}int q=a[i].q;if(q>=0&&!a[q].req&&a[i].n+a[q].n<=184){remove_free(q);merge(i,q);}insert(i);return 1;}
 static int address(V arena,V receipt,U slot){int i=resolve(arena,receipt);return i>=0&&slot<(a[i].req-56)/8?(int)(a[i].off+56+8*slot):NIL;}
 int write_slot(V arena,V receipt,U slot,V value){int off=address(arena,receipt,slot);if(off<0)return 0;for(U j=0;j<8;j++)bytes[(U)off+j]=(unsigned char)(value>>(8*j));return 1;}
-int read_slot(V arena,V receipt,U slot){int off=address(arena,receipt,slot);if(off<0)return 0;output=0;for(U j=0;j<8;j++)output|=(V)bytes[(U)off+j]<<(8*j);return 1;}
+int read_slot(V arena,V receipt,U slot){output=0;int off=address(arena,receipt,slot);if(off<0)return 0;for(U j=0;j<8;j++)output|=(V)bytes[(U)off+j]<<(8*j);return 1;}
 V read_value(void){return output;}
 U trim_one(void){if(last<0||a[last].req)return 0;int i=last;U n=a[i].n;tail=a[i].off;remove_free(i);unlink(i);return n;}
 U usage(U i){switch(i){case 0:return requested;case 1:return live;case 2:return tail-8-live;case 3:return tail-8;default:__builtin_trap();}}
