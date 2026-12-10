@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import { loadTerminalDrainModule } from './fixtures/terminal-drain-module.mjs';
 import {Worker} from 'node:worker_threads';
 import {NodeWorkerStopHost} from '../src/node-worker-stop-lifecycle.mjs';
 
-const module = await WebAssembly.compile(readFileSync(process.argv[2]));
+const module = await loadTerminalDrainModule();
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 const instance = await WebAssembly.instantiate(module);
 const make = (capacity = 1) => new NodeWorkerStopHost({

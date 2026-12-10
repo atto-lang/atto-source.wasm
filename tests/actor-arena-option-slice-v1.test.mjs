@@ -222,8 +222,14 @@ test("browser-ready actor runtime loads as standalone ESM without node: imports"
   assert.doesNotMatch(text, /(?:from\s*|import\s*)["']node:/);
   const helper = await readFile(new URL("../src/actor-frame-bytes.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(helper, /(?:from\s*|import\s*)["']node:/);
+  const ledger = await readFile(new URL("../src/multi-pool-reservation-ledger-v1.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(ledger, /(?:from\s*|import\s*)["']node:/);
   const dataUrl = source => "data:text/javascript;base64," + Buffer.from(source, "utf8").toString("base64");
-  const isolate = await import(dataUrl(text.replace('"./actor-frame-bytes.mjs"', JSON.stringify(dataUrl(helper)))));
+  assert.ok(text.includes('"./actor-frame-bytes.mjs"'));
+  assert.ok(text.includes('"./multi-pool-reservation-ledger-v1.mjs"'));
+  const isolate = await import(dataUrl(text
+    .replace('"./actor-frame-bytes.mjs"', JSON.stringify(dataUrl(helper)))
+    .replace('"./multi-pool-reservation-ledger-v1.mjs"', JSON.stringify(dataUrl(ledger)))));
   const arena = new isolate.ActorArena({actorId: 708, incarnation: 1});
   const turn = arena.beginTurn();
   const handle = arena.allocPersistent(turn, 2);
