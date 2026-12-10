@@ -15,6 +15,7 @@ const fixtureTests = new Set([
 ]);
 const all = ['tests', 'src'].flatMap(dir => readdirSync(join(root, dir))
   .filter(name => name.endsWith('.test.mjs')).map(name => `${dir}/${name}`)).sort();
+if (new Set(all).size !== all.length) throw new Error('duplicate test inventory path');
 for (const path of fixtureTests) {
   if (!all.includes(path)) throw new Error(`missing required fixture test: ${path}`);
 }
@@ -35,6 +36,7 @@ try {
   const fixture = join(temp, 'drain.wasm');
   const compiled = run('clang', ['--target=wasm32-unknown-unknown', '-std=c17', '-Wall', '-Wextra', '-Werror', '-O2', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=actor_terminal_drain_step', '-Wl,--export=actor_terminal_drain_refundable', 'runtime/actor_terminal_drain.c', '-o', fixture]);
   if (compiled) for (const path of fixtureTests) run(process.execPath, [path, fixture]);
+  else console.error('NOT_EXECUTED: compiled reducer fixture tests', [...fixtureTests]);
   // A missing compiler fixture or a failing child makes the entire command fail.
   // The normal inventory includes LLVM-evidence tests; no implicit opt-out.
   run(process.execPath, ['--test', ...ordinary]);
