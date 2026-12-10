@@ -7,6 +7,7 @@ on:
       - 'tests/terminal_drain_native_wasm_parity.py'
       - 'tests/terminal_drain_mutations.py'
       - 'tests/terminal_drain_optimization_parity.py'
+      - 'tests/terminal-drain-prefix-history.mjs'
       - '.github/workflows/actor-terminal-drain-wasm-v1.yml'
       - 'src/supervisor-stop-ledger.mjs'
       - 'tests/supervisor-stop-terminal-drain.test.mjs'
@@ -48,6 +49,13 @@ jobs:
           grep -Fxq -- '-O2 4292 17168 PASS' "$RUNNER_TEMP/drain-optimization.txt"
           grep -Fxq -- '-O3 4292 17168 PASS' "$RUNNER_TEMP/drain-optimization.txt"
           grep -Fxq 'total 51504' "$RUNNER_TEMP/drain-optimization.txt"
+          test "$(git hash-object tests/terminal-drain-prefix-history.mjs)" = 493d7e0afde3b5218a4d7939943623ac3145d083
+          for opt in O0 O2 O3; do
+            clang --target=wasm32-unknown-unknown -std=c17 -Wall -Wextra -Werror "-$opt" -nostdlib -Wl,--no-entry -Wl,--export=actor_terminal_drain_step -Wl,--export=actor_terminal_drain_refundable runtime/actor_terminal_drain.c -o "$RUNNER_TEMP/drain-prefix-$opt.wasm"
+            node tests/terminal-drain-prefix-history.mjs "$RUNNER_TEMP/drain-prefix-$opt.wasm" | tee "$RUNNER_TEMP/drain-prefix-$opt.txt"
+            grep -Fxq 'PASS bounded histories histories=960800 steps=6565468 terminal=208149 refunds=7422' "$RUNNER_TEMP/drain-prefix-$opt.txt"
+            grep -Fxq 'PASS terminal drain: 1536 state/event pairs; 1500 out-of-domain pairs; 6 accepted transitions' "$RUNNER_TEMP/drain-prefix-$opt.txt"
+          done
           node tests/actor-terminal-drain-wasm.test.mjs "$RUNNER_TEMP/drain.wasm" | tee "$RUNNER_TEMP/drain.txt"
           grep -Fxq 'PASS WASM_TERMINAL_DRAIN histories=279936 transitions=1959552 checks=7838208 invalid=42 reachable=7 edges=42' "$RUNNER_TEMP/drain.txt"
           test "$(git hash-object src/supervisor-stop-ledger.mjs)" = 44ce102ed1df49b27317a5c938f284147942bf1e
