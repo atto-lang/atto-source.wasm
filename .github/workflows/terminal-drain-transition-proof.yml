@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/terminal-drain-transition-v1.smt2'
+      - 'formal/terminal-drain-path-bound-v1.smt2'
       - 'runtime/actor_terminal_drain.c'
       - '.github/workflows/terminal-drain-transition-proof.yml'
   workflow_dispatch:
@@ -32,3 +33,8 @@ jobs:
           printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat sat > "$RUNNER_TEMP/drain-proof-expected.txt"
           diff -u "$RUNNER_TEMP/drain-proof-expected.txt" "$RUNNER_TEMP/drain-proof.txt"
           cat "$RUNNER_TEMP/drain-proof.txt"
+          test "$(git hash-object formal/terminal-drain-path-bound-v1.smt2)" = 530c61c2f27aa0d4c04590259506416837438343
+          z3 formal/terminal-drain-path-bound-v1.smt2 > "$RUNNER_TEMP/path-bound.txt"
+          printf '%s\n' unsat sat sat unsat > "$RUNNER_TEMP/path-bound-expected.txt"
+          diff -u "$RUNNER_TEMP/path-bound-expected.txt" "$RUNNER_TEMP/path-bound.txt"
+          cat "$RUNNER_TEMP/path-bound.txt"
