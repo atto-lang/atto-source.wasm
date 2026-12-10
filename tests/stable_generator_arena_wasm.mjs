@@ -5,6 +5,8 @@ assert.deepEqual(WebAssembly.Module.imports(mod),[]);
 const e=new WebAssembly.Instance(mod,{}).exports;
 const mem=e.memory.buffer.byteLength;
 let arena=0n,receipts=[],profiles=0,operations=0;
+assert.equal(e.allocate(0),0n);assert.equal(e.trim_one(),0);assert.equal(e.close_receipt(1n,1n),0);assert.equal(e.read_slot(1n,1n,0),0);assert.equal(e.read_value(),0n);
+assert.equal(e.reset(7,1),0n);assert.equal(e.reset(72,65),0n);
 const usage=()=>[0,1,2,3].map(i=>e.usage(i));
 const bit=x=>x?'1':'0';
 for(const line of readFileSync(process.argv[3],'utf8').split('\n')){
@@ -27,6 +29,6 @@ for(const line of readFileSync(process.argv[3],'utf8').split('\n')){
 }
 assert.deepEqual(usage(),[0,0,0,0]);assert.equal(profiles,5);assert.equal(operations,10421);
 const oldArena=e.reset(72,1),old=e.allocate(1);assert(old);assert.equal(e.write_slot(oldArena,old,0,99n),1);assert.equal(e.reset(72,1),0n);assert.equal(e.close_receipt(oldArena,old),1);assert.equal(e.trim_one(),64);
-const nowArena=e.reset(72,1),now=e.allocate(1);assert.equal(now,old);assert.notEqual(nowArena,oldArena);assert.equal(e.close_receipt(oldArena,old),0);assert.equal(e.read_slot(nowArena,now,0),1);assert.equal(e.read_value(),0n);assert.equal(e.write_slot(oldArena,old,0,7n),0);assert.equal(e.close_receipt(nowArena,now),1);assert.equal(e.trim_one(),64);assert.equal(e.audit(),1);
+const nowArena=e.reset(72,1),now=e.allocate(1);assert.equal(now,old);assert.notEqual(nowArena,oldArena);assert.equal(e.close_receipt(oldArena,old),0);assert.equal(e.read_slot(nowArena,now,0),1);assert.equal(e.read_value(),0n);assert.equal(e.write_slot(nowArena,now,0,77n),1);assert.equal(e.read_slot(nowArena,now,0),1);assert.equal(e.read_value(),77n);assert.equal(e.read_slot(oldArena,old,0),0);assert.equal(e.read_value(),0n);assert.equal(e.write_slot(oldArena,old,0,7n),0);assert.equal(e.close_receipt(nowArena,now),1);assert.equal(e.trim_one(),64);assert.equal(e.audit(),1);
 assert.equal(e.memory.buffer.byteLength,mem);
 console.log(`STABLE_WASM_REPLAY_PASS profiles=${profiles} operations=${operations} imports=0 memory_bytes=${mem} incarnation=pass`);
