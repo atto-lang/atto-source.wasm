@@ -44,6 +44,10 @@ jobs:
           node tests/supervisor-stop-physical-receipt.test.mjs "$RUNNER_TEMP/drain.wasm"
           for testfile in tests/supervisor-stop-*.test.mjs; do
             if [ "$testfile" != "tests/supervisor-stop-terminal-drain.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-drain-fixedpoint.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-physical-receipt.test.mjs" ]; then
-              node --test "$testfile"
+              if [ "$testfile" = "tests/supervisor-stop-node-worker.test.mjs" ]; then
+                node "$testfile" "$RUNNER_TEMP/drain.wasm"
+              else
+                node --test "$testfile"
+              fi
             fi
           done
