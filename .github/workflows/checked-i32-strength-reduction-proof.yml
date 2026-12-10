@@ -43,6 +43,10 @@ jobs:
           test ! -s "$RUNNER_TEMP/retirement.err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/retirement.log"
           echo 'ABSTRACT_TENANT_FAULT_RETIREMENT_ONLY 9 outcomes; NOT_NATIVE_STORE_CERTIFIED'
+          test "$(git hash-object formal/checked-i32-strength-reduction-exact-guard.smt2)" = 78f6556f15ac23bf7f1f64b62483b678bd3dacaf
+          timeout 60s z3 formal/checked-i32-strength-reduction-exact-guard.smt2 > "$RUNNER_TEMP/guard.log" 2> "$RUNNER_TEMP/guard.err"
+          test ! -s "$RUNNER_TEMP/guard.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/guard.log"
           git diff --exit-code HEAD --
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
-          echo 'ABSTRACT_I32_STRENGTH_REDUCTION_ONLY 71 outcomes; NOT_BACKEND_CERTIFIED'
+          echo 'ABSTRACT_I32_STRENGTH_REDUCTION_ONLY 105 outcomes; NOT_BACKEND_CERTIFIED'
