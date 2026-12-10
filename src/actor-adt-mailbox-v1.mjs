@@ -1,5 +1,5 @@
 // Serialized trusted-host DATA copy mailbox. No guest/runtime authority.
-import {decode} from './actor-adt-data-wire-v1.mjs';
+import {decode,snapshotWire} from './actor-adt-data-wire-v1.mjs';
 const maxTicket=(1n<<64n)-1n;
 export class Mailbox {
   #pending=new Map(); #queued=[]; #bytes=0; #closed=false; #serial=0n;
@@ -12,10 +12,7 @@ export class Mailbox {
   stats(){return {reserved:this.#pending.size,queued:this.#queued.length,bytes:this.#bytes,closed:this.#closed};}
   reserve(frame){
     if(this.#closed)throw new Error('closed');
-    // Restrict this trusted host API to ordinary byte views, not user proxies or subclass hooks.
-    if(!(frame instanceof Uint8Array)||Object.getPrototypeOf(frame)!==Uint8Array.prototype||
-       !(frame.buffer instanceof ArrayBuffer)||frame.length<7||frame.length>265)throw new RangeError('frame');
-    const snapshot=new Uint8Array(frame);
+    const snapshot=snapshotWire(frame);
     const value=decode(snapshot);
     if(this.#pending.size+this.#queued.length>=this.#slots||snapshot.length>this.#capacity-this.#bytes)throw new Error('full');
     if(this.#serial===maxTicket)throw new Error('exhausted');

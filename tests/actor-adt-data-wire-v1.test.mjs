@@ -27,3 +27,18 @@ test('exhaustive lengths and tag bounds',()=>{
   for(let i=0;i<6;i++){const w=err([120]);w[i]^=1;assert.throws(()=>decode(w),RangeError);}
   for(const p of [[0xed,0xa0,0x80],[0xf4,0x90,0x80,0x80],[0xc0,0xaf],[0xe2,0x82],Array(257).fill(120)])assert.throws(()=>decode(err(p)),RangeError);
 });
+
+test('byte snapshots use actual view extent and never caller iterators',()=>{
+ const input=encode({kind:'ok',value:42n});
+ Object.defineProperty(input,Symbol.iterator,{value(){throw new Error('unexpected iterator');}});
+ Object.defineProperty(input,'length',{value:0});
+ Object.defineProperty(input,'buffer',{value:new ArrayBuffer(0)});
+ assert.deepEqual(decode(input),{kind:'ok',value:42n});
+ const larger=new Uint8Array(20);larger.set(encode({kind:'none'}),3);
+ assert.deepEqual(decode(larger.subarray(3,10)),{kind:'none'});
+ assert.throws(()=>decode(new Uint16Array(7)),RangeError);
+ assert.throws(()=>decode(new Uint8Array(new SharedArrayBuffer(7))),RangeError);
+ assert.throws(()=>decode(new Proxy(encode({kind:'none'}),{})),RangeError);
+ let calls=0;const v={kind:'ok',get value(){calls++;return 42n;}};
+ assert.deepEqual(decode(encode(v)),{kind:'ok',value:42n});assert.equal(calls,1);
+});
