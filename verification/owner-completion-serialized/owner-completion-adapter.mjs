@@ -6,10 +6,14 @@ export function ownerPump(raw,capacity,seed=0n){
   const gen=x=>BigInt.asUintN(64,x);
   return Object.freeze({
     reserve(){
+      // Allocate and register the opaque handle before debiting engine credit.
+      const ticket=Object.freeze({});
+      const entry=[-1,0n];
+      tickets.set(ticket,entry);
       const i=raw.reserve();
       if(i<0)return null;
-      const ticket=Object.freeze({});
-      tickets.set(ticket,[i,gen(raw.generation(i))]);
+      entry[0]=i;
+      entry[1]=gen(raw.generation(i));
       return ticket;
     },
     complete(t,v){const x=tickets.get(t);return !!x&&raw.complete(x[0],x[1],gen(v))===1},
