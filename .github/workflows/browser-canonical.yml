@@ -27,4 +27,4 @@ jobs:
       - name: Install Wasm-capable Clang and linker
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
       - name: Run compiler-backed browser ABI, tenant scheduling and guest tests
-        run: bash scripts/with-attoxp-llvm-compiler.sh npm test
+        run: npm test

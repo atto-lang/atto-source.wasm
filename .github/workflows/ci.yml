@@ -56,4 +56,4 @@ jobs:
       - name: Adversarial shared scalar runner self-tests
         run: python3 contracts/scalar/v1/selftest.py
       - name: Test guest admission and compiler bridge
-        run: bash scripts/with-attoxp-llvm-compiler.sh npm test
+        run: npm test

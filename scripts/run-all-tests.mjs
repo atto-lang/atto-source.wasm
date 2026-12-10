@@ -1,5 +1,5 @@
-// Run the ordinary Node tests plus all fixture-dependent terminal-drain tests.
-// Do not count the fixture tests as skipped or fall back to a mock reducer.
+// Run ordinary Node tests and required fixture/compiler-dependent suites separately.
+// Do not count required fixture tests as skipped or substitute a mock reducer.
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,11 +12,12 @@ const fixtureTests = [
   'tests/supervisor-stop-physical-receipt.test.mjs',
   'tests/supervisor-stop-node-worker.test.mjs',
 ];
-const fixtureSet = new Set(fixtureTests);
+const deliveryTest = 'tests/attoxp-delivery-v1.test.mjs';
+const required = new Set([...fixtureTests, deliveryTest]);
 const all = ['tests', 'src'].flatMap(dir =>
   readdirSync(dir).filter(name => name.endsWith('.test.mjs')).sort()
     .map(name => join(dir, name)));
-for (const file of fixtureTests) {
+for (const file of required) {
   if (!all.includes(file)) throw new Error('Missing required fixture test: ' + file);
 }
 let failed = false;
@@ -42,10 +43,11 @@ try {
   } else {
     console.error('[test-suite] All five terminal-drain fixture tests NOT_EXECUTED');
   }
-  // The LLVM delivery evidence test remains in ordinary discovery and fails
-  // when its required compiler evidence is missing. No change to that gate.
+  // This reviewed compiler pin belongs only to the delivery test. Other
+  // compiler-backed tests retain their own provenance and opt-in requirements.
+  run(deliveryTest, 'bash', ['scripts/with-attoxp-llvm-compiler.sh', process.execPath, '--test', deliveryTest]);
   run('ordinary Node test discovery', process.execPath, [
-    '--test', ...all.filter(file => !fixtureSet.has(file)),
+    '--test', ...all.filter(file => !required.has(file)),
   ]);
 } finally {
   rmSync(work, { recursive: true, force: true });
