@@ -37,9 +37,9 @@ test("tenant handles require private identity and generation fencing", () => {
   assert.match(tenant, /tenant\.phase != Phase::Quiescing/);
 });
 
-test("all post-admission execution errors reach Store retirement", () => {
+test("all post-admission execution errors close admission and retire only drained Stores", () => {
   const start = tenant.indexOf("pub fn invoke(");
-  const end = tenant.indexOf("pub fn begin_shutdown(", start);
+  const end = tenant.indexOf("pub(crate) fn register_external(", start);
   assert.ok(start >= 0 && end > start);
   const invoke = tenant.slice(start, end);
   assert.match(invoke, /let outcome = \(\|\| -> Result<i64, Failure> \{/);
@@ -63,7 +63,7 @@ test("all post-admission execution errors reach Store retirement", () => {
     assert.ok(position > prior, "missing or misordered fallible step: " + stage);
     prior = position;
   }
-  assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\)/);
+  retirementContract(tenant);
   assert.ok(invoke.indexOf("let outcome =") < invoke.indexOf("if outcome.is_err()"));
   assert.match(invoke, /\n        outcome\n/);
 });
@@ -129,4 +129,58 @@ test("native AOT smoke uses real nonterminating Wasm guest and contains out-of-f
   assert.match(smoke, /wasmtime_fuel_fixture_initial_turns=ok/);
   assert.match(smoke, /--tenant-fuel-starvation-smoke/);
   assert.match(smoke, /fuel smoke accepted an incorrect AOT digest/);
+});
+
+// Static shape checks, not a native runtime or Rust parser proof.
+function retirementContract(tenant) {
+ const block=(start,end)=>{const a=tenant.indexOf(start),b=tenant.indexOf(end,a+start.length);if(a<0||b<=a)throw Error("missing function boundary "+start);return tenant.slice(a,b);};
+ const invoke=block("pub fn invoke(","pub(crate) fn register_external(");
+ const owner=block("fn ownership_drained(","pub struct TenantRegistry");
+ const destroy=block("pub fn destroy(","pub(crate) fn verify_dual_obligation_lifecycle(");
+ const must=(s,re,name)=>{if(!re.test(s))throw Error(name);};
+ must(invoke,/if tenant\.phase != Phase::Running\s*\{\s*return Err\("tenant is quiescing"\.into\(\)\);\s*\}/,"admission closure");
+ must(invoke,/if outcome\.is_err\(\)\s*\{\s*tenant\.durable\.quiesce\(\);\s*tenant\.phase = Phase::Quiescing;\s*if tenant\.ownership_drained\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\);\s*\}\s*\}\s*outcome\s*\}/,"conditional fault retirement");
+ must(owner,/fn ownership_drained\(&self\) -> bool\s*\{\s*#\[cfg\(unix\)\]\s*if self\.pending_read\.is_some\(\)\s*\{\s*return false;\s*\}\s*self\.durable\.drained\(\) && self\.completions\.is_empty\(\)\s*\}/,"all three obligations");
+ must(destroy,/if tenant\.phase != Phase::Quiescing\s*\{\s*return Err\([^;]+;\s*\}\s*if !tenant\.ownership_drained\(\)\s*\{\s*return Err\([^;]+;\s*\}/,"explicit destruction guard");
+ if((invoke.match(/self\.tenants\.remove\(/g)||[]).length!==1 || (destroy.match(/self\.tenants\.remove\(/g)||[]).length!==1)throw Error("unexpected removal site");
+ if(destroy.indexOf("self.tenants.remove(")<destroy.indexOf("if !tenant.ownership_drained()"))throw Error("removal before guard");
+}
+
+const retirementMutations = [
+  [
+    "unconditional removal",
+    "if tenant.ownership_drained() {",
+    "if true {"
+  ],
+  [
+    "missing queue obligation",
+    "self.durable.drained() && self.completions.is_empty()",
+    "self.completions.is_empty()"
+  ],
+  [
+    "missing external obligation",
+    "self.durable.drained() && self.completions.is_empty()",
+    "self.durable.drained()"
+  ],
+  [
+    "missing socket obligation",
+    "if self.pending_read.is_some() { return false; }",
+    "if self.pending_read.is_some() { return true; }"
+  ],
+  [
+    "missing phase transition",
+    "tenant.phase = Phase::Quiescing;",
+    "tenant.phase = Phase::Running;"
+  ],
+  [
+    "unguarded destroy",
+    "if !tenant.ownership_drained() {",
+    "if false {"
+  ]
+];
+test('retirement contract rejects six weakened ownership gates', () => {
+  for (const [name, before, after] of retirementMutations) {
+    assert.ok(tenant.includes(before), name);
+    assert.throws(() => retirementContract(tenant.replace(before, after)), undefined, name);
+  }
 });
