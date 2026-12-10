@@ -2,6 +2,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {readBoundedRegularFile} from './compile-ores.mjs';
+import {verifyLlvmCompilerHandoff} from './verify-llvm-compiler-handoff.mjs';
 
 const executable = process.env.ORESLANG_LLVM_COMPILER;
 const digest = process.env.ORESLANG_LLVM_COMPILER_SHA256;
@@ -23,6 +24,19 @@ if (!executable || !executable.startsWith('/')) {
       throw Error('compiler is empty or not executable');
     if (createHash('sha256').update(bytes).digest('hex') !== digest)
       throw Error('compiler executable SHA-256 mismatch');
+    if (!/^[a-f0-9]{40}$/.test(process.env.ORESLANG_LLVM_SOURCE_SHA || ''))
+      throw Error('NOT_EXECUTED: exact ORESLANG_LLVM_SOURCE_SHA pin is mandatory');
+    if (!/^[a-f0-9]{40}$/.test(process.env.ORESLANG_LLVM_SOURCE_TREE || ''))
+      throw Error('NOT_EXECUTED: exact ORESLANG_LLVM_SOURCE_TREE pin is mandatory');
+    await verifyLlvmCompilerHandoff({
+      compiler: executable,
+      compilerSha256: digest,
+      sourceDir: process.env.ORESLANG_LLVM_SOURCE_DIR,
+      sourceSha: process.env.ORESLANG_LLVM_SOURCE_SHA,
+      sourceTree: process.env.ORESLANG_LLVM_SOURCE_TREE,
+      receipt: process.env.ORESLANG_LLVM_COMPILER_RECEIPT,
+      requireReviewedPin: true
+    });
     compilerAdmitted = true;
   } catch (error) {
     console.error('NOT_EXECUTED: compiler executable admission failed: ' +

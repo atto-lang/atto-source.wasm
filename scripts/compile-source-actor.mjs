@@ -49,11 +49,15 @@ function invoke(exe, args, input) {
 }
 
 export async function compileSourceActorToWasm({compiler, source, clang = process.env.CLANG || 'clang',
-  expectedCompilerSha256, requireActorFrameV1 = false} = {}) {
+  expectedCompilerSha256, expectedCompilerSourceSha, expectedCompilerSourceTree, requireActorFrameV1 = false} = {}) {
   if (!isAbsolute(compiler || '') || !isAbsolute(source || ''))
     throw TypeError('source actor bridge requires absolute compiler/source paths');
   if (expectedCompilerSha256 !== undefined && !/^[a-f0-9]{64}$/.test(expectedCompilerSha256))
     throw TypeError('invalid compiler SHA-256 pin');
+  if (expectedCompilerSourceSha !== undefined && !/^[a-f0-9]{40}$/.test(expectedCompilerSourceSha))
+    throw TypeError('invalid compiler source commit pin');
+  if (expectedCompilerSourceTree !== undefined && !/^[a-f0-9]{40}$/.test(expectedCompilerSourceTree))
+    throw TypeError('invalid compiler source tree pin');
   if (typeof requireActorFrameV1 !== 'boolean')
     throw TypeError('actor-frame ABI admission flag must be boolean');
   if (requireActorFrameV1 && (!/^[a-f0-9]{64}$/.test(expectedCompilerSha256 || '') ||
@@ -121,7 +125,10 @@ export async function compileSourceActorToWasm({compiler, source, clang = proces
     return {
       wasm,
       provenance: Object.freeze({kind: 'real-source-pooled-actor-v0',
-        sourceSha256, compilerSha256, llvmIrSha256: sha(Buffer.from(ir, 'utf8')),
+        sourceSha256, compilerSha256,
+        compilerSourceSha: expectedCompilerSourceSha ?? null,
+        compilerSourceTree: expectedCompilerSourceTree ?? null,
+        llvmIrSha256: sha(Buffer.from(ir, 'utf8')),
         wasmSha256: sha(wasm), wasmBytes: wasm.length, guestImports: 0,
         actorAbi: 'pooled-actor-i64-v0',
         ...(frameContract || {})})
