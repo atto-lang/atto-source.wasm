@@ -29,7 +29,7 @@ try {
   const source=join(dir,'guest'+id+'.atto'),output=join(dir,'guest'+id+'.wasm');
   const text=helpers+'\npub fnc main():int {\n'+rows.map(({call,expected},i)=>'if '+call+' neq '+(mutant&&i===0?expected^1:expected)+' then return '+(i+1)+'; fi').join('\n')+'\nreturn 42; }';
   await writeFile(source,text,{flag:'wx',mode:0o400});
-  const built=await compileOresToWasm({compiler:pinned,compilerSha256:digest,source,output,environment:'browser',publication:'atomic'});
+  const built=await compileOresToWasm({compiler:pinned,compilerSha256:digest,source,output,environment:'browser',publication:'atomic',operatorProfile:'canonical-i64-v5'});
   const release=await readAtomicRelease(output);
   assert.equal(built.compilerSha256,digest);
   assert.equal(built.sourceSha256,sha256(Buffer.from(text)));
