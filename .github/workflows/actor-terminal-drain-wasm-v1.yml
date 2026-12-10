@@ -4,6 +4,8 @@ on:
     paths:
       - 'runtime/actor_terminal_drain.c'
       - 'tests/actor-terminal-drain-wasm.test.mjs'
+      - 'tests/terminal_drain_native_wasm_parity.py'
+      - 'tests/terminal_drain_mutations.py'
       - '.github/workflows/actor-terminal-drain-wasm-v1.yml'
       - 'src/supervisor-stop-ledger.mjs'
       - 'tests/supervisor-stop-terminal-drain.test.mjs'
@@ -33,6 +35,12 @@ jobs:
           test "$(git hash-object tests/actor-terminal-drain-wasm.test.mjs)" = 7f473dfe323696f1d8f270dfe080d77fc1e8f30a
           clang --target=wasm32-unknown-unknown -std=c17 -Wall -Wextra -Werror -O2 -nostdlib -Wl,--no-entry -Wl,--export=actor_terminal_drain_step -Wl,--export=actor_terminal_drain_refundable runtime/actor_terminal_drain.c -o "$RUNNER_TEMP/drain.wasm"
           sha256sum "$RUNNER_TEMP/drain.wasm"
+          test "$(git hash-object tests/terminal_drain_native_wasm_parity.py)" = 110192fd0d79614e7f1a0fe3202b46176e1c6ef2
+          python3 tests/terminal_drain_native_wasm_parity.py | tee "$RUNNER_TEMP/drain-parity.txt"
+          grep -Fxq 'PASS REDUCER_NATIVE_WASM cases=4292 comparisons=17168 controls=3' "$RUNNER_TEMP/drain-parity.txt"
+          test "$(git hash-object tests/terminal_drain_mutations.py)" = e795dde7b986ca260cc692cc14bd53da0c60d037
+          python3 tests/terminal_drain_mutations.py | tee "$RUNNER_TEMP/drain-mutants.txt"
+          grep -Fxq 'PASS REDUCER_MUTATION cases=196 builds=18 mutants=8 comparisons=7056' "$RUNNER_TEMP/drain-mutants.txt"
           node tests/actor-terminal-drain-wasm.test.mjs "$RUNNER_TEMP/drain.wasm" | tee "$RUNNER_TEMP/drain.txt"
           grep -Fxq 'PASS WASM_TERMINAL_DRAIN histories=279936 transitions=1959552 checks=7838208 invalid=42 reachable=7 edges=42' "$RUNNER_TEMP/drain.txt"
           test "$(git hash-object src/supervisor-stop-ledger.mjs)" = 44ce102ed1df49b27317a5c938f284147942bf1e

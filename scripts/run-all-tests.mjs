@@ -1,5 +1,5 @@
-// Run the ordinary Node tests plus all fixture-dependent terminal-drain tests.
-// Do not count the fixture tests as skipped or fall back to a mock reducer.
+// Run ordinary Node tests and required fixture/compiler-dependent suites separately.
+// Do not count required fixture tests as skipped or substitute a mock reducer.
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,14 +14,15 @@ const fixtureTests = [
   'tests/supervisor-stop-physical-receipt.test.mjs',
   'tests/supervisor-stop-node-worker.test.mjs',
 ];
-const fixtureSet = new Set(fixtureTests);
+const deliveryTest = 'tests/attoxp-delivery-v1.test.mjs';
+const required = new Set([...fixtureTests, deliveryTest]);
 const all = ['tests', 'src'].flatMap(dir =>
   readdirSync(join(root, dir)).filter(name => name.endsWith('.test.mjs')).sort()
     .map(name => `${dir}/${name}`));
-for (const file of fixtureTests) {
+for (const file of required) {
   if (!all.includes(file)) throw new Error('Missing required fixture test: ' + file);
 }
-const ordinary = all.filter(file => !fixtureSet.has(file));
+const ordinary = all.filter(file => !required.has(file));
 if (!ordinary.length) throw new Error('Ordinary test inventory empty');
 let failed = false;
 function run(label, executable, args) {
@@ -46,8 +47,10 @@ try {
   } else {
     console.error('[test-suite] All five terminal-drain fixture tests NOT_EXECUTED');
   }
-  // The LLVM delivery evidence test remains in ordinary discovery and fails
-  // when its required compiler evidence is missing. No change to that gate.
+  // CI provisions reviewed public LLVM evidence using delivery-specific names.
+  // Missing evidence fails inside the required delivery test, never a skip.
+  // Legacy local callers may use the explicit compiler wrapper themselves.
+  run(deliveryTest, process.execPath, ['--test', deliveryTest]);
   run('ordinary Node test discovery', process.execPath, ['--test', ...ordinary]);
 } finally {
   rmSync(work, { recursive: true, force: true });

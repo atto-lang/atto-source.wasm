@@ -1,0 +1,30 @@
+name: Tenant retirement counter machine width
+on:
+  pull_request:
+    paths:
+      - 'verification/formal/tenant-retirement-counter-width.smt2'
+      - '.github/workflows/tenant-retirement-counter-width.yml'
+      - 'aot-host/run/src/tenant_isolation.rs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  width:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Execute bit-vector obligations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          z3 -smt2 verification/formal/tenant-retirement-counter-width.smt2 | tee "$RUNNER_TEMP/width.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected.txt"
+          diff -u "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/width.txt"
