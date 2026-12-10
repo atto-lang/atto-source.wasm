@@ -7,7 +7,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test tests/*.test.mjs src/*.test.mjs",
+    "test": "node scripts/run-all-tests.mjs",
     "compile:atto": "node scripts/compile-ores.mjs",
     "compile:ores": "node scripts/compile-ores.mjs",
     "run:guest": "node scripts/run-guest.mjs",
