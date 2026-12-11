@@ -1,0 +1,45 @@
+; Abstract serialized lifecycle. Running=0, quiescing=1, retired=2.
+; q,c,w represent any outstanding queue, completion or socket owner.
+; Not a refinement proof of Wasmtime, broker liveness or physical I/O.
+(set-logic QF_LIA)
+(declare-const p Int)
+(declare-const pnext Int)
+(declare-const q Bool)
+(declare-const c Bool)
+(declare-const w Bool)
+(define-fun drained () Bool (not (or q c w)))
+(assert (and (<= 0 p) (<= p 2)))
+; fault, including immediate retirement when all ownership is drained.
+(push)
+(assert (= p 0))
+(assert (= pnext (ite drained 2 1)))
+(assert (and (= pnext 2) (not drained)))
+(check-sat)
+(pop)
+(push)
+(assert (= p 0))
+(assert (= pnext (ite drained 2 1)))
+(assert (= pnext 0))
+(check-sat)
+(pop)
+; Explicit destroy can succeed only after quiescence and drain.
+(push)
+(assert (= pnext (ite (and (= p 1) drained) 2 p)))
+(assert (and (= pnext 2) (not (= p 2)) (or (not (= p 1)) (not drained))))
+(check-sat)
+(pop)
+; Running or quiescing without owners can retire on the respective operation.
+(push)
+(assert (and (= p 0) drained (= pnext (ite drained 2 1)) (= pnext 2)))
+(check-sat)
+(pop)
+; Fault with a live completion is quarantined, not retired.
+(push)
+(assert (and (= p 0) c (= pnext (ite drained 2 1)) (= pnext 1)))
+(check-sat)
+(pop)
+; Omitting a drain component permits an unsafe abstract retirement.
+(push)
+(assert (and (= p 0) (not q) (not c) w (= pnext (ite (not (or q c)) 2 1)) (= pnext 2)))
+(check-sat)
+(pop)
