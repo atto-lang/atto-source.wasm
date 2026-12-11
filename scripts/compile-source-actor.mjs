@@ -12,7 +12,7 @@ import {readBoundedRegularFile,rejectSourceTerminalControls} from './compile-ore
 import {rejectBidirectionalSourceControls} from './source-bidi-admission.mjs';
 import {assertWasm32IrTarget} from './wasm32-ir-target.mjs';
 import {inspectWasmBytes} from './inspect-core-memory.mjs';
-import {assertScalarActorAbi} from './actor-scalar-abi.mjs';
+import {assertScalarActorAbi, ATTO_SCALAR_ACTOR_ABI, LEGACY_SCALAR_ACTOR_ABI} from './actor-scalar-abi.mjs';
 
 const MAX_SOURCE = 1024 * 1024;
 const MAX_COMPILER = 256 * 1024 * 1024;
@@ -38,7 +38,11 @@ function invoke(exe, args, input) {
 }
 
 export async function compileSourceActorToWasm({compiler, source, clang = process.env.CLANG || 'clang',
-  expectedCompilerSha256, checkedRecursionV1 = false} = {}) {
+  expectedCompilerSha256, checkedRecursionV1 = false, actorAbi = LEGACY_SCALAR_ACTOR_ABI} = {}) {
+  if (actorAbi !== ATTO_SCALAR_ACTOR_ABI && actorAbi !== LEGACY_SCALAR_ACTOR_ABI)
+    throw TypeError('unknown scalar actor ABI profile');
+  const canonical = actorAbi === ATTO_SCALAR_ACTOR_ABI;
+  if (canonical && checkedRecursionV1) throw Error('checked recursion uses a separate ABI profile');
   if (typeof checkedRecursionV1 !== 'boolean') throw TypeError('invalid checked recursive actor compiler selector');
   if (!isAbsolute(compiler || '') || !isAbsolute(source || ''))
     throw TypeError('source actor bridge requires absolute compiler/source paths');
@@ -49,7 +53,9 @@ export async function compileSourceActorToWasm({compiler, source, clang = proces
     throw TypeError('invalid compiler SHA-256 pin');
   if (checkedRecursionV1 && (sourceExtension !== '.atto' || typeof expectedCompilerSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(expectedCompilerSha256)))
     throw Error('checked recursive actors require canonical .atto source and pinned compiler');
-  const requiredExports=[...exportsRequired,...(checkedRecursionV1?['oreslang_wasm_actor_frame_status']:[])];
+  if (canonical && (sourceExtension !== '.atto' || typeof expectedCompilerSha256 !== 'string'))
+    throw Error('canonical actor ABI requires .atto source and a pinned compiler');
+  const requiredExports=[...exportsRequired.map(name => canonical ? name.replace(/^oreslang_/, 'atto_') : name),...(checkedRecursionV1?['oreslang_wasm_actor_frame_status']:[])];
   const [sourceRead, compilerRead] = await Promise.all([
     readBoundedRegularFile(source, MAX_SOURCE, 'source exceeds 1MiB budget'),
     readBoundedRegularFile(compiler, MAX_COMPILER, 'compiler exceeds 256MiB budget')
@@ -70,7 +76,7 @@ export async function compileSourceActorToWasm({compiler, source, clang = proces
     // SHA-256 is byte identity, not proof that source commit built this binary.
     await writeFile(stagedSource, sourceBytes, {mode: 0o400, flag: 'wx'});
     await writeFile(stagedCompiler, compilerBytes, {mode: 0o500, flag: 'wx'});
-    const ir = invoke(stagedCompiler, ['--target=wasm32',...(checkedRecursionV1?['--experimental-wasm-actor-recursion-v1']:[]),stagedSource]);
+    const ir = invoke(stagedCompiler, ['--target=wasm32',...(canonical?['--guest-abi=atto-wasm-actor-v1']:[]),...(checkedRecursionV1?['--experimental-wasm-actor-recursion-v1']:[]),stagedSource]);
     assertWasm32IrTarget(ir);
     for (const name of requiredExports)
       if (!ir.includes('@' + name + '(')) throw Error('missing compiler-generated actor ABI ' + name);
@@ -103,7 +109,7 @@ export async function compileSourceActorToWasm({compiler, source, clang = proces
       throw Error('actor private two-page memory contract violated');
     const module = new WebAssembly.Module(inspected.bytes);
     if (WebAssembly.Module.imports(module).length !== 0) throw Error('WASM actor imported host capability');
-    assertScalarActorAbi(inspected.bytes,{checkedRecursionV1});
+    assertScalarActorAbi(inspected.bytes,{checkedRecursionV1,actorAbi});
     const actualExports = WebAssembly.Module.exports(module);
     if (actualExports.length !== requiredExports.length + 1 ||
         ![...requiredExports.map(name => ({name, kind: 'function'})),
@@ -115,7 +121,7 @@ export async function compileSourceActorToWasm({compiler, source, clang = proces
       provenance: Object.freeze({kind: checkedRecursionV1?'real-source-pooled-actor-bounded-recursion-v1':'real-source-pooled-actor-v0',
         sourceSha256, compilerSha256, llvmIrSha256: sha(Buffer.from(ir, 'utf8')),
         wasmSha256: sha(wasm), wasmBytes: wasm.length, guestImports: 0,
-        actorAbi: checkedRecursionV1?'pooled-actor-i64-checked-frame-v1':'pooled-actor-i64-v0',checkedRecursionV1,maxGuestFrames:checkedRecursionV1?64:null})
+        actorAbi: canonical?ATTO_SCALAR_ACTOR_ABI:checkedRecursionV1?'pooled-actor-i64-checked-frame-v1':'pooled-actor-i64-v0',checkedRecursionV1,maxGuestFrames:checkedRecursionV1?64:null})
     };
   } finally {await rm(scratch, {recursive: true, force: true});}
 }
