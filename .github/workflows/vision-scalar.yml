@@ -1,0 +1,55 @@
+name: Bounded vision scalar public LLVM Wasm bridge
+on:
+  pull_request:
+    paths:
+      - 'fixtures/vision-scalar/**'
+      - 'tests/vision-scalar-real.mjs'
+      - 'scripts/compile-ores.mjs'
+      - '.github/workflows/vision-scalar.yml'
+permissions:
+  contents: read
+jobs:
+  scalar-v5-real:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          submodules: false
+      - name: Verify exact source and canonical inventory
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          git diff --exit-code HEAD
+          test "$(git hash-object --no-filters contracts/parity/portable-scalar-v4-20261119.json)" = '8185a1b4bf0e0a776b4168cad4805fc40660327d'
+          test "$(git hash-object --no-filters contracts/parity/portable-scalar-v5-20261120.json)" = 'e9b370f81efef07e7f2818d007486fea82c95b3d'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.16.0'
+      - name: Build pinned public LLVM compiler without credentials
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          git init "$RUNNER_TEMP/scalar-v5-llvm"
+          git -C "$RUNNER_TEMP/scalar-v5-llvm" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git 05a09fc1f66b26ce890e14dd85369ed4e289c989
+          git -C "$RUNNER_TEMP/scalar-v5-llvm" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/scalar-v5-llvm" rev-parse HEAD)" = '05a09fc1f66b26ce890e14dd85369ed4e289c989'
+          test "$(git -C "$RUNNER_TEMP/scalar-v5-llvm" rev-parse 'HEAD^{tree}')" = 'ac9083bd212aa2e000d0715c4dab6b80a5f4b22b'
+          git -C "$RUNNER_TEMP/scalar-v5-llvm" log -1 --format='LLVM_SOURCE_HEAD_TREE %H %T'
+          git -C "$RUNNER_TEMP/scalar-v5-llvm" diff --exit-code HEAD
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
+          cmake -G Ninja -S "$RUNNER_TEMP/scalar-v5-llvm" -B "$RUNNER_TEMP/scalar-v5-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/scalar-v5-build" --target oreslang-llvmc --parallel 2
+      - name: Execute actual compiled Wasm vision fixtures
+        run: |
+          set -euo pipefail
+          export ORESLANG_LLVM_COMPILER="$RUNNER_TEMP/scalar-v5-build/oreslang-llvmc"
+          export ORESLANG_LLVM_COMPILER_SHA256="$(sha256sum "$ORESLANG_LLVM_COMPILER" | cut -d' ' -f1)"
+          node tests/vision-scalar-real.mjs | tee "$RUNNER_TEMP/vision.log"
+          grep -Fx 'VISION_WASM_BRIDGE_PASS cases=16 wrong_oracle=1' "$RUNNER_TEMP/vision.log"
