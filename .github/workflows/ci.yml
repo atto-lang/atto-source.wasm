@@ -14,7 +14,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -55,5 +55,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang lld
       - name: Adversarial shared scalar runner self-tests
         run: python3 contracts/scalar/v1/selftest.py
+      - name: Build exact public LLVM for mandatory AttoXP delivery fixture
+        run: bash scripts/build-attoxp-delivery-llvm.sh
       - name: Test guest admission and compiler bridge
         run: npm test

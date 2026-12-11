@@ -37,9 +37,9 @@ test("tenant handles require private identity and generation fencing", () => {
   assert.match(tenant, /tenant\.phase != Phase::Quiescing/);
 });
 
-test("all post-admission execution errors reach Store retirement", () => {
+test("all post-admission execution errors quiesce and retire only drained Stores", () => {
   const start = tenant.indexOf("pub fn invoke(");
-  const end = tenant.indexOf("pub fn begin_shutdown(", start);
+  const end = tenant.indexOf("pub(crate) fn register_external(", start);
   assert.ok(start >= 0 && end > start);
   const invoke = tenant.slice(start, end);
   assert.match(invoke, /let outcome = \(\|\| -> Result<i64, Failure> \{/);
@@ -63,7 +63,7 @@ test("all post-admission execution errors reach Store retirement", () => {
     assert.ok(position > prior, "missing or misordered fallible step: " + stage);
     prior = position;
   }
-  assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\)/);
+  verifyRetirement(tenant);
   assert.ok(invoke.indexOf("let outcome =") < invoke.indexOf("if outcome.is_err()"));
   assert.match(invoke, /\n        outcome\n/);
 });
@@ -129,4 +129,76 @@ test("native AOT smoke uses real nonterminating Wasm guest and contains out-of-f
   assert.match(smoke, /wasmtime_fuel_fixture_initial_turns=ok/);
   assert.match(smoke, /--tenant-fuel-starvation-smoke/);
   assert.match(smoke, /fuel smoke accepted an incorrect AOT digest/);
+});
+
+// Strict source-shape guard: not a Rust control-flow proof.
+function verifyRetirement(source) {
+  const require = (condition, message) => { if (!condition) throw new Error(message); };
+  const region = (start, end) => {
+    const i = source.indexOf(start), j = source.indexOf(end, i + start.length);
+    require(i >= 0 && j > i, "missing region " + start);
+    return source.slice(i, j).replace(/\/\/[^\n]*/g, "").replace(/\s+/g, " ").trim();
+  };
+  const invoke = region("pub fn invoke(", "pub(crate) fn register_external(");
+  const begin = invoke.indexOf("let outcome ="), finish = invoke.indexOf("})();", begin);
+  require(begin >= 0 && finish > begin, "missing protected execution closure");
+  const tail = invoke.slice(finish + 5).trim();
+  require(tail === "if outcome.is_err() { tenant.durable.quiesce(); tenant.phase = Phase::Quiescing; if tenant.ownership_drained() { self.tenants.remove(&handle.id); } } outcome }", "failure must quiesce before debt-free removal and return original outcome");
+  require(!invoke.slice(0, begin).includes("self.tenants.remove("), "premature Store removal");
+  const drain = region("fn ownership_drained(", "pub struct TenantRegistry");
+  require(drain === "fn ownership_drained(&self) -> bool { #[cfg(unix)] if self.pending_read.is_some() { return false; } self.durable.drained() && self.completions.is_empty() } }", "drain must account for pending workers, queued work and external receipts");
+  const destroy = region("pub fn destroy(", "pub(crate) fn verify_");
+  require(destroy.includes('if tenant.phase != Phase::Quiescing { return Err("tenant must quiesce before destruction".into()); }'), "destroy requires quiescence");
+  require(destroy.includes('if !tenant.ownership_drained() { return Err("tenant has unretired queue work or external completion owners".into()); } self.tenants.remove(&handle.id); Ok(()) }'), "destroy requires drained ownership before removal");
+}
+
+const retirementControls = [
+  [
+    "unconditional retirement",
+    "if tenant.ownership_drained() {\n                self.tenants.remove(&handle.id);\n            }",
+    "self.tenants.remove(&handle.id);"
+  ],
+  [
+    "no quiesce",
+    "tenant.durable.quiesce();\n            tenant.phase = Phase::Quiescing;",
+    "tenant.phase = Phase::Quiescing;"
+  ],
+  [
+    "no admission fence",
+    "tenant.durable.quiesce();\n            tenant.phase = Phase::Quiescing;",
+    "tenant.durable.quiesce();"
+  ],
+  [
+    "ignore worker",
+    "if self.pending_read.is_some() { return false; }",
+    "if self.pending_read.is_some() { return true; }"
+  ],
+  [
+    "ignore queue",
+    "self.durable.drained() && self.completions.is_empty()",
+    "self.completions.is_empty()"
+  ],
+  [
+    "ignore receipts",
+    "self.durable.drained() && self.completions.is_empty()",
+    "self.durable.drained()"
+  ],
+  [
+    "destroy live debt",
+    "if !tenant.ownership_drained() {",
+    "if false {"
+  ],
+  [
+    "destroy running tenant",
+    "if tenant.phase != Phase::Quiescing {\n            return Err(\"tenant must quiesce before destruction\".into());",
+    "if false {\n            return Err(\"tenant must quiesce before destruction\".into());"
+  ]
+];
+
+test("retirement guard rejects eight ownership regressions", () => {
+  verifyRetirement(tenant);
+  for (const [name, before, after] of retirementControls) {
+    assert.ok(tenant.includes(before), "missing control anchor: " + name);
+    assert.throws(() => verifyRetirement(tenant.replace(before, after)), Error, name);
+  }
 });

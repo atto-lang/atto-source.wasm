@@ -223,7 +223,21 @@ test("browser-ready actor runtime loads as standalone ESM without node: imports"
   const helper = await readFile(new URL("../src/actor-frame-bytes.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(helper, /(?:from\s*|import\s*)["']node:/);
   const dataUrl = source => "data:text/javascript;base64," + Buffer.from(source, "utf8").toString("base64");
-  const isolate = await import(dataUrl(text.replace('"./actor-frame-bytes.mjs"', JSON.stringify(dataUrl(helper)))));
+  const ledger = await readFile(new URL("../src/multi-pool-reservation-ledger-v1.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(ledger, /(?:from\s*|import\s*)["']node:/);
+  // These two leaf modules must be self-contained; a new dependency must
+  // be explicitly admitted rather than silently resolved from the checkout.
+  const embedded = [
+    ["./actor-frame-bytes.mjs", helper],
+    ["./multi-pool-reservation-ledger-v1.mjs", ledger],
+  ];
+  let standalone = text;
+  for (const [specifier, source] of embedded) {
+    const literal = JSON.stringify(specifier);
+    assert.equal(standalone.split(literal).length, 2, "exactly one declared dependency: " + specifier);
+    standalone = standalone.replace(literal, JSON.stringify(dataUrl(source)));
+  }
+  const isolate = await import(dataUrl(standalone));
   const arena = new isolate.ActorArena({actorId: 708, incarnation: 1});
   const turn = arena.beginTurn();
   const handle = arena.allocPersistent(turn, 2);
