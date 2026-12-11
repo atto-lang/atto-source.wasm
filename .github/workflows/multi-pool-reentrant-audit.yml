@@ -1,0 +1,35 @@
+name: Shared JS host reentrant ledger audit
+on:
+  pull_request:
+    paths: ['src/multi-pool-reservation-ledger-v1.mjs','tests/multi-pool-reentrant-audit.mjs', 'tests/multi-pool-worker-isolation.mjs','.github/workflows/multi-pool-reentrant-audit.yml']
+  push:
+    branches: [main]
+    paths: ['src/multi-pool-reservation-ledger-v1.mjs','tests/multi-pool-reentrant-audit.mjs', 'tests/multi-pool-worker-isolation.mjs','.github/workflows/multi-pool-reentrant-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and execute host tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/multi-pool-reentrant-audit.mjs)" = 4212a89cbf815cac1a10a2d4db753c342e158427
+          test "$(git hash-object --no-filters src/multi-pool-reservation-ledger-v1.mjs)" = "$(git rev-parse HEAD:src/multi-pool-reservation-ledger-v1.mjs)"
+          git hash-object --no-filters src/multi-pool-reservation-ledger-v1.mjs
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          timeout 60 node tests/multi-pool-reentrant-audit.mjs | tee "$RUNNER_TEMP/ledger.out"
+          grep -Fx '{"cases":15360,"nestedCalls":15360,"thrown":3072,"accepted":4866,"denied":7422,"asyncCases":64,"asyncAttempts":960,"asyncGrants":148,"asyncDenied":812,"fullWidth":1}' "$RUNNER_TEMP/ledger.out"
+          test "$(git hash-object --no-filters tests/multi-pool-worker-isolation.mjs)" = 118b3ba7a4646f34e4d29923dda04fdd906bdd99
+          timeout 60 node tests/multi-pool-worker-isolation.mjs | tee "$RUNNER_TEMP/worker.out"
+          grep -Fx 'WORKER_RECEIPT_ISOLATION_PASS workers=4 rounds=16 cycles=64 cloned_denied=192 duplicates_denied=128 authenticated_reclaims=128' "$RUNNER_TEMP/worker.out"
+          git diff --exit-code HEAD --
