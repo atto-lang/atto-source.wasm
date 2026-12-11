@@ -100,6 +100,25 @@ impl ActorLocalColumns {
         })
     }
 
+    // Dense owners never erase rows. Keep their append path constant-time
+    // without changing the sparse first-free policy of insert().
+    fn append_dense(&mut self, expected_row: usize, x: i64, y: i64) -> Outcome<RowHandle> {
+        if self.closed { return Err("actor SoA is closed"); }
+        if expected_row != self.used { return Err("unexpected row"); }
+        let next = self.layout_epoch.checked_add(1).ok_or("layout epoch exhausted")?;
+        if expected_row >= self.capacity() { return Err("actor SoA capacity exhausted"); }
+        if self.live[expected_row] != 0 { return Err("dense row is already live"); }
+        self.x[expected_row] = x;
+        self.y[expected_row] = y;
+        self.live[expected_row] = 1;
+        self.used += 1;
+        self.layout_epoch = next;
+        Ok(RowHandle {
+            owner: self.owner, incarnation: self.incarnation, slot: expected_row,
+            generation: self.generations[expected_row], identity: Arc::clone(&self.identity),
+        })
+    }
+
     pub fn snapshot(&self, handle: &RowHandle) -> Outcome<RowSnapshot> {
         let slot = self.checked_slot(handle)?;
         Ok(RowSnapshot {
@@ -306,6 +325,23 @@ impl ScopedPairOwner {
     pub fn generation(&self) -> u64 { self.columns.epoch() }
     pub fn len(&self) -> usize { self.columns.len() }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
+    pub fn capacity(&self) -> usize { self.columns.capacity() }
+    /// Only an initialized dense row at the current owner generation can
+    /// mint a handle. The capacity tail never grants access.
+    pub fn row(&self, generation: u64, index: usize) -> Outcome<RowHandle> {
+        if self.columns.closed { return Err("closed owner"); }
+        if generation != self.generation() { return Err("stale owner generation"); }
+        if index >= self.len() || self.columns.live[index] != 1 {
+            return Err("uninitialized row");
+        }
+        Ok(RowHandle {
+            owner: self.columns.owner, incarnation: self.columns.incarnation, slot: index,
+            generation: self.columns.generations[index], identity: Arc::clone(&self.columns.identity),
+        })
+    }
+    pub fn append_zeroed_row(&mut self, generation: u64, expected_row: usize) -> Outcome<(RowHandle,u64)> {
+        self.append(generation, expected_row, 0, 0)
+    }
     pub fn validate_empty(&self, generation: u64, capacity: usize, schema: &PairSchema) -> Outcome<()> {
         if self.columns.closed { return Err("closed owner"); }
         if generation != self.generation() { return Err("stale owner generation"); }
@@ -317,9 +353,8 @@ impl ScopedPairOwner {
     pub fn append(&mut self, generation: u64, expected_row: usize, x: i64, y: i64) -> Outcome<(RowHandle,u64)> {
         if generation != self.generation() { return Err("stale owner generation"); }
         if expected_row != self.len() { return Err("unexpected row"); }
-        // No erase method is exposed by this wrapper: insert selects the next
-        // dense slot, checks generation/capacity, and publishes both fields.
-        let handle = self.columns.insert(x,y)?;
+        // No erase is exposed by this wrapper, so [0,len) stays dense.
+        let handle = self.columns.append_dense(expected_row,x,y)?;
         Ok((handle,self.generation()))
     }
     fn slot(&self, handle: &RowHandle, generation: u64, field: usize) -> Outcome<usize> {
@@ -386,6 +421,49 @@ mod scoped_pair_tests {
         assert_eq!(a.read_lease(&row,next,0).unwrap().read(),42);
         assert!(a.append(next,2,99,99).is_err());
         assert_eq!((a.len(),a.generation()),(2,next));
+    }
+    #[test]
+    fn dense_prefix_capacity_matrix_and_failure_atomicity() {
+        for cap in 1..=MAX_ROWS {
+            let mut a = ScopedPairOwner::new(1,1,cap,schema()).unwrap();
+            assert_eq!(a.capacity(), cap);
+            let mut wrong = schema(); wrong.exported = true;
+            assert!(a.validate_empty(1,cap,&wrong).is_err());
+            assert!(a.row(1,0).is_err());
+            for i in 0..cap {
+                let g = a.generation();
+                assert!(a.row(g,i).is_err());
+                assert!(a.append_zeroed_row(g,i+1).is_err());
+                assert_eq!((a.len(),a.generation()),(i,g));
+                let (h,next) = a.append_zeroed_row(g,i).unwrap();
+                assert_eq!(h.slot,i);
+                assert_eq!(next,g+1);
+                assert!(a.row(g,i).is_err());
+                assert!(a.read_lease(&h,g,0).is_err());
+                assert_eq!(a.read_lease(&h,next,0).unwrap().read(),0);
+                assert_eq!(a.read_lease(&h,next,1).unwrap().read(),0);
+                a.write_lease(&h,next,0).unwrap().write(i as i64);
+                assert!(a.write_lease(&h,next,1).is_err());
+            }
+            let g = a.generation();
+            assert!(a.append_zeroed_row(g,cap).is_err());
+            assert_eq!((a.len(),a.generation()),(cap,g));
+            for i in 0..cap {
+                let h = a.row(g,i).unwrap();
+                assert_eq!(a.read_lease(&h,g,0).unwrap().read(),i as i64);
+                assert_eq!(a.read_lease(&h,g,1).unwrap().read(),0);
+            }
+            a.close().unwrap();
+            assert!(a.row(g,0).is_err());
+        }
+        let mut a = ScopedPairOwner::new(1,1,2,schema()).unwrap();
+        a.columns.layout_epoch = u64::MAX;
+        assert!(a.append_zeroed_row(u64::MAX,0).is_err());
+        assert_eq!(a.len(),0);
+        assert_eq!(&*a.columns.x,&[0,0]);
+        assert_eq!(&*a.columns.y,&[0,0]);
+        assert_eq!(&*a.columns.live,&[0,0]);
+        println!("DENSE_PREFIX_MATRIX_PASS capacities=256 appends=32896 final_scalar_reads=65792");
     }
     #[test]
     fn foreign_identity_unwind_and_close() {
