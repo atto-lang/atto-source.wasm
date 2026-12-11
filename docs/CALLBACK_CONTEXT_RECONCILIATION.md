@@ -1,0 +1,3 @@
+# Callback context reconciliation
+
+The current no-Zalgo contract remains byte-identical. The historical pinned callback execution-context and tracing extension is retained separately as target-only contract material, not a promotion to source parity. Its verifier retains the exact original document and vector pins and reports integrity only. The current isolated-runner descriptor admission and worker-retirement accounting are unchanged; its existing unsupported-option and network-import tests already cover the earlier branch's overlapping changes. The actual compiler rejection gate is carried forward without deleting newer source checks. No guest execution or complete callback lifecycle proof is claimed by this integration.
