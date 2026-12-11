@@ -1,0 +1,33 @@
+name: Theatre candidate freestanding Wasm shard projection
+on:
+  pull_request:
+    paths:
+      - 'verification/theatre-shard-index-v1/**'
+      - '.github/workflows/theatre-shard-index-v1-wasm.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact freestanding Wasm host reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cd verification/theatre-shard-index-v1
+          test "$(git hash-object theatre_shard_index_v1.c)" = 33b400fde5474bfbb4d448faec689deb0868cf19
+          test "$(git hash-object test_wasm.mjs)" = ab9b24a116af652c3674401100d1625c5ecee90e
+          test "$(git hash-object routing_goldens.json)" = 576671e4820a0dd12058947cc225315d57f9b730
+          clang --version
+          node --version
+          for opt in 0 3; do
+            clang --target=wasm32 -std=c17 -Wall -Wextra -Werror -pedantic -O"$opt" -ffreestanding -nostdlib -Wl,--no-entry -Wl,--export=shard_buffer -Wl,--export=shard_index_v1 -Wl,--export-memory theatre_shard_index_v1.c -o "$RUNNER_TEMP/shard.wasm"
+            node test_wasm.mjs "$RUNNER_TEMP/shard.wasm"
+          done
