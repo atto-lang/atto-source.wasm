@@ -1,0 +1,39 @@
+name: Wasm canonical browser typed recovery consumer
+on:
+  pull_request:
+    paths: ['src/canonical-browser-compiler.mjs','scripts/typed-recovery-browser-proof.mjs','.github/workflows/typed-recovery-browser-consumer.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build pinned wasm-hosted Rust compiler and execute canonical bridge
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/canonical-browser-compiler.mjs)" = c8df0c87bc60c0da8dd5d52e65b50a4d2cfc6a35
+          test "$(git hash-object scripts/typed-recovery-browser-proof.mjs)" = 23703289fc4606057d1b2bd767fb89421a6ecd1e
+          git init -q "$RUNNER_TEMP/rust"
+          git -C "$RUNNER_TEMP/rust" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-source.rs.git 512c2e27fdb397ce1465270b6166dd3cd22a98ff
+          git -C "$RUNNER_TEMP/rust" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/rust" rev-parse HEAD^{tree})" = 7a32672c3c9b1f820ba23b6de205c88bc68136a7
+          git init -q "$RUNNER_TEMP/corpus"
+          git -C "$RUNNER_TEMP/corpus" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 9b092f4281961405e9e1a872f73b35101ca471c8
+          git -C "$RUNNER_TEMP/corpus" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
+          rustup target add wasm32-unknown-unknown
+          cargo build --manifest-path "$RUNNER_TEMP/rust/Cargo.toml" --locked --release --lib --target wasm32-unknown-unknown --target-dir "$RUNNER_TEMP/build"
+          node scripts/typed-recovery-browser-proof.mjs "$RUNNER_TEMP/build/wasm32-unknown-unknown/release/atto_compiler.wasm" "$RUNNER_TEMP/corpus/fixtures/nested-typed-recovery/v3" | tee "$RUNNER_TEMP/bridge.log"
+          grep -Fx 'WASM_BROWSER_RECOVERY_PASS values=24 divide_zero=6 denied=5 ordinary_reuse=5 target_denial=1' "$RUNNER_TEMP/bridge.log"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
