@@ -5,6 +5,10 @@ import {snapshotGuestBytes} from "./snapshot-guest-bytes.mjs";
 import {validateCoreOptions} from "./validate-core-options.mjs";
 import {admitSharedReactorOptions} from "./shared-reactor-policy.mjs";
 import {assertVisibilityProfileEntry} from "./visibility-profile.mjs";
+import {readDeclarativeExports} from "./declarative-exports.mjs";
+const NativeWasmModule = WebAssembly.Module;
+const nativeModuleImports = NativeWasmModule.imports;
+const nativeModuleExports = NativeWasmModule.exports;
 const ownKeys = Reflect.ownKeys;
 const objectKeys = Object.keys;
 const arraySome = Function.prototype.call.bind(Array.prototype.some);
@@ -114,24 +118,40 @@ export function compileAdmittedCoreGuest(input, options = {}) {
   if (memoryCount !== 1 || !hasMemoryMaximum) {
     throw Error("guest requires exactly one privately defined, bounded linear memory");
   }
-  const module = new WebAssembly.Module(bytes);
+  const module = new NativeWasmModule(bytes);
+  // Both versioned metadata formats independently restrict the host ABI.
+  // Neither can grant authority or override a denial in the other format.
   assertVisibilityProfileEntry(module, entry);
-  const imports = WebAssembly.Module.imports(module);
+  const fileExports = readDeclarativeExports(module);
+  for (let i=0; i<fileExports.length; i++) {
+    const e=fileExports[i];
+    if (e.name!==entry) continue;
+    if (e.visibility!=="public")
+      throw Error("EXPORT_PACKAGE_ENTRY_PUBLIC: private declaration cannot be a core guest entry");
+    if (e.kind!=="fnc")
+      throw Error("EXPORT_DECLARATIVE_ENTRY_KIND: non-callable declaration cannot be a core guest entry");
+  }
+  const imports = nativeModuleImports(module);
   if (imports.length !== 0) {
     throw Error("host imports denied: " + imports.map(x => x.module + "." + x.name).join(", "));
   }
   // Check function signature; JavaScript can silently coerce omitted params.
   assertCoreI64Entry(bytes, entry);
-  const exports = WebAssembly.Module.exports(module);
-  if (!exports.some(x => x.name === entry && x.kind === "function")) {
-    throw Error("missing guest entry function");
+  const exports = nativeModuleExports(module);
+  // Verify the entire surface without mutable Array prototype methods.
+  // A poisoned filter could otherwise silently discard an unexpected export.
+  let hasEntry = false, hasMemory = false;
+  let otherExportNames = "";
+  for (let i = 0; i < exports.length; i++) {
+    const item = exports[i];
+    if (item.name === entry && item.kind === "function") hasEntry = true;
+    else if (item.name === "memory" && item.kind === "memory") hasMemory = true;
+    else otherExportNames += (otherExportNames ? ", " : "") + item.name;
   }
+  if (!hasEntry) throw Error("missing guest entry function");
   // Match the native Wasmtime scalar ABI: memory is a required explicit export.
-  if (!exports.some(x => x.name === "memory" && x.kind === "memory")) {
-    throw Error("guest must export exactly one bounded memory");
-  }
-  const otherExports = exports.filter(x => x.name !== entry && !(x.name === "memory" && x.kind === "memory"));
-  if (otherExports.length) throw Error("unexpected guest exports: " + otherExports.map(x => x.name).join(", "));
+  if (!hasMemory) throw Error("guest must export exactly one bounded memory");
+  if (otherExportNames) throw Error("unexpected guest exports: " + otherExportNames);
   const admission = Object.freeze({
     schemaVersion: 1, profile: "core-wasm.i64-v1",
     sha256, bytes: bytes.byteLength, entry,
