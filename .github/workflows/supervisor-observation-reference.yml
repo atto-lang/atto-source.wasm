@@ -1,0 +1,22 @@
+name: Supervisor observation wasm reference
+on:
+  pull_request:
+    paths:
+      - 'verification/supervisor-observation/**'
+      - '.github/workflows/supervisor-observation-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: |
+          cd verification/supervisor-observation
+          for opt in 0 2; do
+            clang --target=wasm32 -nostdlib -Wall -Wextra -Werror -Wl,--no-entry -Wl,--export=admit -O$opt ref.c -o /tmp/observation.wasm
+            node verify.mjs /tmp/observation.wasm
+          done
