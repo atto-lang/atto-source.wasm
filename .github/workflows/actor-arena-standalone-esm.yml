@@ -1,0 +1,31 @@
+name: Actor arena standalone ESM admission
+on:
+  pull_request:
+    paths:
+      - 'tests/actor-arena-option-slice-v1.test.mjs'
+      - 'src/actor-arena.mjs'
+      - 'src/actor-frame-bytes.mjs'
+      - 'src/multi-pool-reservation-ledger-v1.mjs'
+      - '.github/workflows/actor-arena-standalone-esm.yml'
+permissions:
+  contents: read
+jobs:
+  standalone-esm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify exact checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git hash-object tests/actor-arena-option-slice-v1.test.mjs src/actor-arena.mjs src/actor-frame-bytes.mjs src/multi-pool-reservation-ledger-v1.mjs
+      - name: Execute complete actor arena option and slice suite
+        run: node --test tests/actor-arena-option-slice-v1.test.mjs

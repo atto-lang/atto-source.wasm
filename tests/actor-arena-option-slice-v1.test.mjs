@@ -220,10 +220,18 @@ test("browser-ready actor runtime loads as standalone ESM without node: imports"
   const {readFile} = await import("node:fs/promises");
   const text = await readFile(new URL("../src/actor-arena.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(text, /(?:from\s*|import\s*)["']node:/);
-  const helper = await readFile(new URL("../src/actor-frame-bytes.mjs", import.meta.url), "utf8");
-  assert.doesNotMatch(helper, /(?:from\s*|import\s*)["']node:/);
   const dataUrl = source => "data:text/javascript;base64," + Buffer.from(source, "utf8").toString("base64");
-  const isolate = await import(dataUrl(text.replace('"./actor-frame-bytes.mjs"', JSON.stringify(dataUrl(helper)))));
+  let bundled = text;
+  // Keep the explicit dependency inventory fail-closed. New dependencies
+  // must be reviewed rather than resolved through Node's package loader.
+  for (const name of ["actor-frame-bytes.mjs", "multi-pool-reservation-ledger-v1.mjs"]) {
+    const helper = await readFile(new URL("../src/" + name, import.meta.url), "utf8");
+    assert.doesNotMatch(helper, /(?:from\s*|import\s*)["']node:/);
+    const specifier = JSON.stringify("./" + name);
+    assert.equal(bundled.split(specifier).length, 2, "missing or repeated dependency: " + name);
+    bundled = bundled.replace(specifier, JSON.stringify(dataUrl(helper)));
+  }
+  const isolate = await import(dataUrl(bundled));
   const arena = new isolate.ActorArena({actorId: 708, incarnation: 1});
   const turn = arena.beginTurn();
   const handle = arena.allocPersistent(turn, 2);

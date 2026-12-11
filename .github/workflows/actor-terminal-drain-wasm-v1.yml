@@ -3,12 +3,15 @@ on:
   pull_request:
     paths:
       - 'runtime/actor_terminal_drain.c'
+      - 'scripts/verify-terminal-drain-mutations.mjs'
       - 'tests/actor-terminal-drain-wasm.test.mjs'
       - '.github/workflows/actor-terminal-drain-wasm-v1.yml'
       - 'src/supervisor-stop-ledger.mjs'
       - 'tests/supervisor-stop-terminal-drain.test.mjs'
       - 'tests/supervisor-stop-drain-fixedpoint.test.mjs'
       - 'tests/supervisor-stop-physical-receipt.test.mjs'
+      - 'tests/supervisor-stop-node-worker.test.mjs'
+      - 'src/node-worker-stop-lifecycle.mjs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,6 +34,8 @@ jobs:
           test "$(git hash-object tests/actor-terminal-drain-wasm.test.mjs)" = 7f473dfe323696f1d8f270dfe080d77fc1e8f30a
           clang --target=wasm32-unknown-unknown -std=c17 -Wall -Wextra -Werror -O2 -nostdlib -Wl,--no-entry -Wl,--export=actor_terminal_drain_step -Wl,--export=actor_terminal_drain_refundable runtime/actor_terminal_drain.c -o "$RUNNER_TEMP/drain.wasm"
           sha256sum "$RUNNER_TEMP/drain.wasm"
+          node scripts/verify-terminal-drain-mutations.mjs | tee "$RUNNER_TEMP/drain-mutants.txt"
+          grep -Fxq 'PASS WASM_TERMINAL_DRAIN_MUTATIONS compiled=10 mutants=9 checks=1560' "$RUNNER_TEMP/drain-mutants.txt"
           node tests/actor-terminal-drain-wasm.test.mjs "$RUNNER_TEMP/drain.wasm" | tee "$RUNNER_TEMP/drain.txt"
           grep -Fxq 'PASS WASM_TERMINAL_DRAIN histories=279936 transitions=1959552 checks=7838208 invalid=42 reachable=7 edges=42' "$RUNNER_TEMP/drain.txt"
           test "$(git hash-object src/supervisor-stop-ledger.mjs)" = 44ce102ed1df49b27317a5c938f284147942bf1e
@@ -42,8 +47,9 @@ jobs:
           grep -Fxq 'PASS STOP_DRAIN_FIXEDPOINT states=128 edges=3328 accepted=296 rejected=3032 refund_probes=24' "$RUNNER_TEMP/fixedpoint.txt"
           test "$(git hash-object tests/supervisor-stop-physical-receipt.test.mjs)" = 6dc77a9df41f3b95555eb631947e753b1d2e479b
           node tests/supervisor-stop-physical-receipt.test.mjs "$RUNNER_TEMP/drain.wasm"
+          node tests/supervisor-stop-node-worker.test.mjs "$RUNNER_TEMP/drain.wasm"
           for testfile in tests/supervisor-stop-*.test.mjs; do
-            if [ "$testfile" != "tests/supervisor-stop-terminal-drain.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-drain-fixedpoint.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-physical-receipt.test.mjs" ]; then
+            if [ "$testfile" != "tests/supervisor-stop-terminal-drain.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-drain-fixedpoint.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-physical-receipt.test.mjs" ] && [ "$testfile" != "tests/supervisor-stop-node-worker.test.mjs" ]; then
               node --test "$testfile"
             fi
           done
