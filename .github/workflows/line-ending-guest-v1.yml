@@ -1,0 +1,31 @@
+name: Wasm shared line-ending browser guest parity
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'test-support/canonical-compiler*'
+      - 'contracts/conformance/line-ending-guest-v1.json'
+      - 'tests/line-ending-guest-v1.test.mjs'
+      - '.github/workflows/line-ending-guest-v1.yml'
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify exact consumer source and execute vendored compiler
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters contracts/conformance/line-ending-guest-v1.json)" = 8502f060767c510d3552545a8110489fc63c76dc
+          node --test tests/line-ending-guest-v1.test.mjs

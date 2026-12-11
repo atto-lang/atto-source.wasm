@@ -1,0 +1,44 @@
+name: Exact rational Wasm reference (HOST_REFERENCE_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/exact-rational-i64-wasm.c'
+      - 'verification/exact-rational-i64-wasm.mjs'
+      - '.github/workflows/exact-rational-i64-wasm.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require source-local head
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify source and compile freestanding Wasm kernel
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/exact-rational-i64-wasm.c)" = 3d58e00335010e350853b795fc8e1a8105dfecaf
+          test "$(git hash-object verification/exact-rational-i64-wasm.mjs)" = 5b050589fb9212e4194a6faa2e6f296bee597267
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          clang --version
+          node --version
+          flags=(--target=wasm32 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -nostdlib -Wl,--no-entry -Wl,--export=rational_status -Wl,--export=rational_value -Wl,--strip-all)
+          clang "${flags[@]}" verification/exact-rational-i64-wasm.c -o "$RUNNER_TEMP/baseline.wasm"
+          node verification/exact-rational-i64-wasm.mjs baseline "$RUNNER_TEMP/baseline.wasm"
+          for m in MUT_TRUNCATE MUT_REJECT_MIN MUT_WRAP; do
+            clang "${flags[@]}" -D"$m" verification/exact-rational-i64-wasm.c -o "$RUNNER_TEMP/$m.wasm"
+            status=0
+            node verification/exact-rational-i64-wasm.mjs mutant "$RUNNER_TEMP/$m.wasm" > "$RUNNER_TEMP/$m.log" 2>&1 || status=$?
+            test "$status" -eq 1
+            grep -E '^WASM_RATIONAL_MISMATCH ' "$RUNNER_TEMP/$m.log"
+          done
+          git diff --exit-code HEAD --
