@@ -1,0 +1,21 @@
+(set-logic QF_LIA)
+; Abstract dedicated carrier model: 0 empty, 1 starting, 2 active,
+; 3 stopping, 4 physically unconfirmed. A dead carrier is never reusable.
+(declare-const phase Int)
+(declare-const dead Bool)
+(declare-const spawn Bool)
+(declare-const cleanStop Bool)
+(declare-const fault Bool)
+(assert (<= 0 phase 4))
+(define-fun admit () Bool (and spawn (not dead) (= phase 0)))
+(define-fun release () Bool (and cleanStop (= phase 3) (not fault) (not dead)))
+(define-fun nextDead () Bool (or dead fault))
+(define-fun nextPhase () Int (ite fault (ite (= phase 0) 0 4) (ite admit 1 (ite release 0 phase))))
+(push) (assert admit) (assert (distinct phase 0)) (check-sat) (pop)
+(push) (assert admit) (assert dead) (check-sat) (pop)
+(push) (assert (= phase 3)) (assert (not cleanStop)) (assert (= nextPhase 0)) (check-sat) (pop)
+(push) (assert (= phase 4)) (assert (= nextPhase 0)) (check-sat) (pop)
+(push) (assert fault) (assert (not nextDead)) (check-sat) (pop)
+(push) (assert dead) (assert (not nextDead)) (check-sat) (pop)
+; Negative control: treating stopping carrier as empty permits overlapping owners.
+(push) (assert spawn) (assert (not dead)) (assert (= phase 3)) (assert (not admit)) (check-sat) (pop)

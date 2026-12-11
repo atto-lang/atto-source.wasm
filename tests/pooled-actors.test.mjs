@@ -201,6 +201,34 @@ test('dedicated mode reserves the carrier during concurrent spawn and stop', asy
   } finally {await pool.close();}
 });
 
+test('dedicated mode enforces capacity across simultaneous reservations and clean reuse', async () => {
+  const wasm = compile();
+  const options = {trusted: true, expectedSha256: pin(wasm)};
+  const pool = new PooledWasmActors({workers: 4, maxActors: 16, isolation: 'dedicated'});
+  try {
+    const first = await Promise.allSettled(Array.from({length: 12}, () => pool.spawn(wasm, options)));
+    const actors = first.filter(r => r.status === 'fulfilled').map(r => r.value);
+    const denied = first.filter(r => r.status === 'rejected');
+    assert.equal(actors.length, 4);
+    assert.equal(denied.length, 8);
+    for (const d of denied) assert.match(String(d.reason), /no isolated actor carrier available/);
+    assert.equal(pool.actorCount, 4);
+    assert.deepEqual(await Promise.all(actors.map((a,i) => a.send(BigInt(i+1)))), [1n,2n,3n,4n]);
+    const stops = actors.map(a => a.stop());
+    const during = await Promise.allSettled(Array.from({length: 4}, () => pool.spawn(wasm, options)));
+    for (const d of during) {
+      assert.equal(d.status, 'rejected');
+      assert.match(String(d.reason), /no isolated actor carrier available/);
+    }
+    await Promise.all(stops);
+    assert.equal(pool.actorCount, 0);
+    const replacements = await Promise.all(Array.from({length: 4}, () => pool.spawn(wasm, options)));
+    assert.deepEqual(await Promise.all(replacements.map(a => a.send(42n))), [42n,42n,42n,42n]);
+    await Promise.all(replacements.map(a => a.stop()));
+    assert.equal(pool.actorCount, 0);
+  } finally {await pool.close();}
+});
+
 test('stop drains already admitted DATA before teardown and seals new admission', async () => {
   const wasm = compile();
   const pool = new PooledWasmActors({workers: 1, mailboxCapacity: 2});
