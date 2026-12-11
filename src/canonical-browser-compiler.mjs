@@ -187,7 +187,9 @@ export async function createCompiler(compilerBytes) {
       }
     },
     compile(source, target = 'wasm', verification = 'ordinary') {
-      if (!['ordinary','strict','counted-ready-v1','explicit-rebinding'].includes(verification)) throw new TypeError('unsupported verification profile');
+      if (!['ordinary','strict','counted-ready-v1','explicit-rebinding','typed-recovery-v1'].includes(verification)) throw new TypeError('unsupported verification profile');
+      if (verification === 'typed-recovery-v1' && (target !== 'wasm' || typeof api.compile_typed_recovery_browser_v1 !== 'function'))
+        throw new Error('E_TYPED_RECOVERY_UNSUPPORTED: compiler lacks closed typed recovery browser ABI');
       if (verification === 'explicit-rebinding' && (target !== 'wasm' || typeof api.compile_explicit_rebinding !== 'function'))
         throw new Error('E_EXPLICIT_REBIND_UNSUPPORTED: compiler lacks explicit binding Wasm ABI');
       if (verification === 'strict' && (target !== 'wasm' || typeof api.compile_strict_i64 !== 'function'))
@@ -213,7 +215,7 @@ export async function createCompiler(compilerBytes) {
       if (pointer < 0 || pointer + bytes.length >= api.memory.buffer.byteLength) throw new Error('Compiler input memory bounds violated');
       new Uint8Array(api.memory.buffer, pointer, bytes.length).set(bytes);
       let status;
-      try { status = (verification === 'explicit-rebinding' ? api.compile_explicit_rebinding : verification === 'strict' ? api.compile_strict_i64 : verification === 'counted-ready-v1' ? api.compile_counted_ready_v1 : target === 'javascript' ? api.compile_js : api.compile)(bytes.length); }
+      try { status = (verification === 'typed-recovery-v1' ? api.compile_typed_recovery_browser_v1 : verification === 'explicit-rebinding' ? api.compile_explicit_rebinding : verification === 'strict' ? api.compile_strict_i64 : verification === 'counted-ready-v1' ? api.compile_counted_ready_v1 : target === 'javascript' ? api.compile_js : api.compile)(bytes.length); }
       catch (error) { poisoned = error.message; throw new Error(`Compiler internal fault: ${error.message}`); }
       if (status !== 0) {
         const diagnostic = {
