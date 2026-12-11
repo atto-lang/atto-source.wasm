@@ -1,0 +1,55 @@
+name: Terminal drain LLVM IR refinement
+on:
+  pull_request:
+    paths:
+      - 'runtime/actor_terminal_drain.c'
+      - 'formal/check-terminal-drain-llvm-ir.py'
+      - '.github/workflows/terminal-drain-llvm-ir-refinement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  refinement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact source LLVM IR refinement and negative controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object runtime/actor_terminal_drain.c)" = 133b922456f5fbfdb95a70ba00b71d22303823c3
+          test "$(git hash-object formal/check-terminal-drain-llvm-ir.py)" = 354e1f69f19d8776df59efb9f584fdc1042db311
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang z3
+          clang --version
+          z3 --version
+          work=$(mktemp -d "$RUNNER_TEMP/drain-refinement.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          printf '%s\n' unsat unsat > "$work/expected"
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu wasm32-unknown-unknown; do
+            clang --target="$target" -O2 -S -emit-llvm runtime/actor_terminal_drain.c -o "$work/$target.ll"
+            python3 formal/check-terminal-drain-llvm-ir.py "$work/$target.ll" > "$work/$target.smt2"
+            z3 "$work/$target.smt2" > "$work/$target.out"
+            diff -u "$work/expected" "$work/$target.out"
+            sha256sum "$work/$target.ll" "$work/$target.smt2"
+          done
+          sed 's/return phase == 4;/return phase == 5;/' runtime/actor_terminal_drain.c > "$work/mutant.c"
+          clang --target=wasm32-unknown-unknown -O2 -S -emit-llvm "$work/mutant.c" -o "$work/mutant.ll"
+          python3 formal/check-terminal-drain-llvm-ir.py "$work/mutant.ll" > "$work/mutant.smt2"
+          z3 "$work/mutant.smt2" > "$work/mutant.out"
+          printf '%s\n' unsat sat > "$work/mutant.expected"
+          diff -u "$work/mutant.expected" "$work/mutant.out"
+          sed 's/icmp eq i32 %0, 4/icmp ne i32 %0, 4/' "$work/wasm32-unknown-unknown.ll" > "$work/unsupported.ll"
+          if python3 formal/check-terminal-drain-llvm-ir.py "$work/unsupported.ll" > "$work/unsupported.smt2"; then
+            echo 'unsupported IR must be rejected' >&2
+            exit 1
+          fi
+          echo 'PASS LLVM_IR_REFINEMENT targets=3 unsat=6 mutant_sat=1 unsupported_rejected=1'
