@@ -1,0 +1,40 @@
+name: Canonical FileSession delegated browser compiler
+on:
+  pull_request:
+    paths:
+      - 'tests/par-filesession-browser.test.mjs'
+      - 'tests/fixtures/actor-protocol-typestate-v1/**'
+      - 'src/canonical-browser-compiler.mjs'
+      - '.github/workflows/par-filesession-browser.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify source and build public pinned Rust compiler
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git init "$RUNNER_TEMP/atto-rust"
+          GIT_TERMINAL_PROMPT=0 git -C "$RUNNER_TEMP/atto-rust" -c credential.helper= -c http.extraHeader= fetch --depth=1 https://github.com/atto-lang/atto-source.rs.git a76e04dcf699b60bb4d6d6e41f6348f3b8536b10
+          git -C "$RUNNER_TEMP/atto-rust" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/atto-rust" rev-parse HEAD^{tree})" = 4c3607c8071699921bd39a515511b504674a61ac
+          rustup target add wasm32-unknown-unknown
+          cargo build --manifest-path "$RUNNER_TEMP/atto-rust/Cargo.toml" --release --lib --target wasm32-unknown-unknown --locked
+      - name: Execute real Wasm compiler and scalar recovery guests
+        run: |
+          set -euo pipefail
+          export ATTO_PAR_BROWSER_REQUIRED=1
+          export ATTO_BROWSER_SOURCE_ROOT="$RUNNER_TEMP/atto-rust"
+          export ATTO_BROWSER_COMPILER="$ATTO_BROWSER_SOURCE_ROOT/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
+          export ATTO_BROWSER_COMPILER_SHA256="$(sha256sum "$ATTO_BROWSER_COMPILER" | cut -d' ' -f1)"
+          node --version
+          node --test tests/par-filesession-browser.test.mjs
