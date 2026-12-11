@@ -1,0 +1,89 @@
+name: SSA leaf Wasm reference (not production parity)
+on:
+  pull_request:
+    paths:
+      - 'tests/ssa_fusion_reference.py'
+      - 'tests/ssa_copy_propagation_reference.py'
+      - 'tests/ssa_dead_defs_reference.py'
+      - 'tests/ssa_cfg_pruning_reference.py'
+      - 'tests/ssa_phi_constants_reference.py'
+      - 'tests/ssa_cyclic_phi_reference.py'
+      - 'tests/ssa_transaction_reference/**'
+      - 'tests/ssa_muldiv_reference.py'
+      - 'tests/ssa_checked_reference.py'
+      - 'tests/ssa_dynamic_reference.py'
+      - 'tests/ssa_leaf_wasm_reference.mjs'
+      - '.github/workflows/ssa-leaf-wasm-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute binary reference on exact candidate
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters tests/ssa_fusion_reference.py)" = f1aff0327f1b4ecf3c1c2c29750a85bfbf6fd989
+          python3 tests/ssa_fusion_reference.py | tee /tmp/ssa-fusion.log
+          grep -Fx '{"baseline": 2656, "mode": "LLVM-O0", "optimized": 2656}' /tmp/ssa-fusion.log
+          grep -Fx '{"baseline": 2656, "mode": "LLVM-O2", "optimized": 2656}' /tmp/ssa-fusion.log
+          grep -Fx '{"baseline": 2656, "mode": "Wasm", "optimized": 2656}' /tmp/ssa-fusion.log
+          grep -Fx '{"changed_graphs": 41, "graphs": 83, "removed_blocks": 61, "unsafe_multi_pred_edges": 66}' /tmp/ssa-fusion.log
+          test "$(git hash-object --no-filters tests/ssa_copy_propagation_reference.py)" = b051eda69a8954bfc5f1fd485898550ed88d1e9e
+          python3 tests/ssa_copy_propagation_reference.py | tee /tmp/copy-propagation.log
+          grep -Fx '{"baseline": 256, "mode": "LLVM-O0", "mutant_disagreements": 48, "optimized": 256}' /tmp/copy-propagation.log
+          grep -Fx '{"baseline": 256, "mode": "LLVM-O2", "mutant_disagreements": 48, "optimized": 256}' /tmp/copy-propagation.log
+          grep -Fx '{"baseline": 256, "mode": "Wasm", "mutant_disagreements": 48, "optimized": 256}' /tmp/copy-propagation.log
+          grep -Fx '{"configurations": 32, "definitions_after": 16, "definitions_before": 352, "phis_after": 16, "phis_before": 96}' /tmp/copy-propagation.log
+          test "$(git hash-object --no-filters tests/ssa_dead_defs_reference.py)" = 2181145e29840a61a7836de95b681242288c1bbb
+          python3 tests/ssa_dead_defs_reference.py | tee /tmp/dead-defs.log
+          grep -Fx '{"baseline": 1536, "mode": "LLVM-O0", "optimized": 1536}' /tmp/dead-defs.log
+          grep -Fx '{"baseline": 1536, "mode": "LLVM-O2", "optimized": 1536}' /tmp/dead-defs.log
+          grep -Fx '{"baseline": 1536, "mode": "Wasm", "optimized": 1536}' /tmp/dead-defs.log
+          grep -Fx '{"configurations": 256, "missing_dependency_rejected": 896, "removed_definitions": 1152, "removed_phis": 256, "subsets_checked": 65536}' /tmp/dead-defs.log
+          test "$(git hash-object --no-filters tests/ssa_cfg_pruning_reference.py)" = 114ac7df743954877698c44a7c8924d9f6259130
+          python3 tests/ssa_cfg_pruning_reference.py | tee /tmp/cfg-pruning.log
+          grep -Fx '{"baseline": 1296, "mode": "LLVM-O0", "optimized": 1296}' /tmp/cfg-pruning.log
+          grep -Fx '{"baseline": 1296, "mode": "LLVM-O2", "optimized": 1296}' /tmp/cfg-pruning.log
+          grep -Fx '{"baseline": 1296, "mode": "Wasm", "optimized": 1296}' /tmp/cfg-pruning.log
+          grep -Fx '{"configurations": 81, "first_known_disagreements": 104, "predecessor_only_mutants": 18, "removed_blocks": 78, "removed_edges": 195, "removed_phi_inputs": 54}' /tmp/cfg-pruning.log
+          test "$(git hash-object --no-filters tests/ssa_phi_constants_reference.py)" = 3d3f3a22f6ef0d4c481293d49ed7355b266ae9ab
+          python3 tests/ssa_phi_constants_reference.py | tee /tmp/phi-constants.log
+          grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "LLVM-O0", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
+          grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "LLVM-O2", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
+          grep -Fx '{"baseline_pass": 1800, "inputs": 1800, "mode": "Wasm", "mutant_disagreements": 684, "optimized_pass": 1800, "programs": 225}' /tmp/phi-constants.log
+          grep -Fx '{"bool_agree": 50, "int_agree": 36}' /tmp/phi-constants.log
+          test "$(git hash-object --no-filters tests/ssa_leaf_wasm_reference.mjs)" = eeb0fd18ffda99af3b9fdc348b7ecd4d01428462
+          node --version
+          test "$(git hash-object --no-filters tests/ssa_dynamic_reference.py)" = debb4f779d3583f4701e3ed3fd74b80e9ae4fe14
+          test "$(git hash-object --no-filters tests/ssa_checked_reference.py)" = 84a8804b463b4c8d7e75b702311762b53f8f2a12
+          test "$(git hash-object --no-filters tests/ssa_muldiv_reference.py)" = 5258b47dbb39faa15e43dea16b7af36fde9153d6
+          python3 tests/ssa_muldiv_reference.py wasm | tee /tmp/muldiv-ssa.log
+          grep -Fx '{"mode": "wasm", "cases": 1350, "passed": 1350, "mulReject": 258, "divReject": 48, "mutants": [258, 204]}' /tmp/muldiv-ssa.log
+          python3 tests/ssa_checked_reference.py wasm | tee /tmp/checked-ssa.log
+          grep -Fx '{"mode": "wasm", "cases": 726, "passed": 726, "overflow": 168, "mutants": [168, 112]}' /tmp/checked-ssa.log
+          python3 tests/ssa_dynamic_reference.py wasm | tee /tmp/dynamic-ssa.log
+          grep -Fx '{"mode": "wasm", "cases": 2304, "passed": 2304, "mutants": [936, 2016, 1728]}' /tmp/dynamic-ssa.log
+          test "$(node tests/ssa_leaf_wasm_reference.mjs)" = '{"cases":142,"wasmCalls":2272,"bytes":20576,"branchDetected":116,"branchEqual":26,"phiDetected":120,"phiEqual":22,"malformedRejected":8}'
+          echo 'SSA_WASM_REFERENCE_PASS not production compiler parity'
+          test "$(git hash-object --no-filters tests/ssa_transaction_reference/transaction.c)" = ab970e6f84dbc88e5dcc9ed374a6f5ac92b3a0c1
+          test "$(git hash-object --no-filters tests/ssa_transaction_reference/Transaction.java)" = da4a3f1128dbdb9e34eb3b0af917c9b6b11354cf
+          test "$(git hash-object --no-filters tests/ssa_transaction_reference/replay.py)" = 6ae98ba294276a5f6ecda6ec5fdb6aaeff374a6d
+          python3 tests/ssa_transaction_reference/replay.py | tee /tmp/transaction-ssa.log
+          grep -Fx '{"mode": "LLVM-O0", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
+          grep -Fx '{"mode": "LLVM-O2", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
+          grep -Fx '{"mode": "JVM-Xint", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
+          grep -Fx '{"mode": "JVM-Xcomp", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
+          grep -Fx '{"mode": "Wasm", "cases": 19773, "first_reject": 8190, "late_reject": 909, "passed": 19773, "mutants": [810, 606]}' /tmp/transaction-ssa.log
+          test "$(git hash-object --no-filters tests/ssa_cyclic_phi_reference.py)" = 0c4046ddb887566cecf794a81fc5c05e60e25fcc
+          python3 tests/ssa_cyclic_phi_reference.py wasm | tee /tmp/cyclic-phi.log
+          grep -Fx '{"mode": "Wasm", "cases": 8704, "passed": 8704, "rejected": 2048, "mutants": [5824, 6552]}' /tmp/cyclic-phi.log

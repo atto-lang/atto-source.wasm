@@ -1,0 +1,42 @@
+name: Hardware mailbox compiled Wasm host qualification
+on:
+  push:
+    branches: [parity/hardware-mailbox-wasm-host-20261210]
+  pull_request:
+    paths:
+      - 'tests/hardware-mailbox-predicate-host.mjs'
+      - 'tests/fixtures/hardware-mailbox-predicate-v1.json'
+      - 'scripts/compile-ores.mjs'
+      - 'src/isolated-runner.mjs'
+      - '.github/workflows/hardware-mailbox-predicate.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build pinned public LLVM producer and execute host
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-dev clang lld
+          producer="$RUNNER_TEMP/llvm-source"
+          git init "$producer"
+          git -C "$producer" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git 43818f3d3636043775b88e02d00c9d26c1b07a0f
+          git -C "$producer" checkout --detach FETCH_HEAD
+          test "$(git -C "$producer" rev-parse HEAD)" = 43818f3d3636043775b88e02d00c9d26c1b07a0f
+          test "$(git -C "$producer" rev-parse 'HEAD^{tree}')" = 94194f536c6aac48ba4690e034f5c496ee836c3b
+          cmake -S "$producer" -B "$producer/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build "$producer/build" --target oreslang-llvmc --parallel 2
+          export ORESLANG_LLVM_COMPILER="$producer/build/oreslang-llvmc"
+          export ORESLANG_LLVM_COMPILER_SHA256="$(sha256sum "$ORESLANG_LLVM_COMPILER" | cut -d ' ' -f 1)"
+          node tests/hardware-mailbox-predicate-host.mjs
+          git diff --exit-code HEAD --

@@ -70,9 +70,13 @@ test("Wasm M0 checks malformed UTF-8 and unterminated comments before compiler",
 
 test("Wasm compiler bridge calls durable capability gate before compiler execution", () => {
   const text = readFileSync(new URL("../scripts/compile-ores.mjs", import.meta.url), "utf8");
-  const call = text.indexOf(" rejectUnsupportedDurableM0Source(sourceBytes);");
-  const staging = text.indexOf(" const scratch=await mkdtemp(");
-  assert.ok(call > 0 && staging > call,
+  const start = text.indexOf("export async function compileOresToWasm(");
+  assert.ok(start >= 0, "compile entry point must exist");
+  const body = text.slice(start);
+  const call = body.indexOf(" rejectUnsupportedDurableM0Source(sourceBytes);");
+  const staging = body.indexOf(" const scratch=await mkdtemp(");
+  const write = body.indexOf("await writeFile(");
+  assert.ok(call > 0 && staging > call && write > staging,
     "source admission must precede compiler staging / guest artifact writes");
 });
 

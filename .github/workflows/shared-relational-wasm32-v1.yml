@@ -1,0 +1,55 @@
+name: Shared relational LLVM wasm32 bridge
+on:
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - 'src/**'
+      - 'tests/fixtures/shared-relational-v1/**'
+      - 'tests/shared-relational-wasm32.test.mjs'
+      - '.github/workflows/shared-relational-wasm32-v1.yml'
+permissions:
+  contents: read
+jobs:
+  native-wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      ORESLANG_LLVM_SOURCE_SHA: d6294214ce76051de70b9c5381b389df0b72a152
+      ORESLANG_LLVM_SOURCE_TREE_SHA: 82014c84456d3ddd69e0ff210b7767614e4b0abf
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify exact head and build pinned public LLVM compiler
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse 'HEAD^{tree}'
+          export GIT_TERMINAL_PROMPT=0
+          git init "$RUNNER_TEMP/rel-llvm"
+          git -C "$RUNNER_TEMP/rel-llvm" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git "$ORESLANG_LLVM_SOURCE_SHA"
+          git -C "$RUNNER_TEMP/rel-llvm" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/rel-llvm" rev-parse HEAD)" = "$ORESLANG_LLVM_SOURCE_SHA"
+          test "$(git -C "$RUNNER_TEMP/rel-llvm" rev-parse 'HEAD^{tree}')" = "$ORESLANG_LLVM_SOURCE_TREE_SHA"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
+          cmake -G Ninja -S "$RUNNER_TEMP/rel-llvm" -B "$RUNNER_TEMP/rel-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/rel-build" --target oreslang-llvmc --parallel 2
+      - name: Execute five isolated real wasm32 guests
+        run: |
+          set -euo pipefail
+          export ORESLANG_LLVM_COMPILER="$RUNNER_TEMP/rel-build/oreslang-llvmc"
+          export ORESLANG_LLVM_COMPILER_SHA256="$(sha256sum "$ORESLANG_LLVM_COMPILER" | cut -d' ' -f1)"
+          export ATTO_RELATIONAL_WASM_REQUIRED=1
+          echo "COMPILER_SHA256=$ORESLANG_LLVM_COMPILER_SHA256"
+          node --test --test-reporter=tap tests/shared-relational-wasm32.test.mjs | tee "$RUNNER_TEMP/rel.tap"
+          grep -Fx '# tests 6' "$RUNNER_TEMP/rel.tap"
+          grep -Fx '# pass 6' "$RUNNER_TEMP/rel.tap"
+          grep -Fx '# skipped 0' "$RUNNER_TEMP/rel.tap"
+          test "$(sha256sum "$ORESLANG_LLVM_COMPILER" | cut -d' ' -f1)" = "$ORESLANG_LLVM_COMPILER_SHA256"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
