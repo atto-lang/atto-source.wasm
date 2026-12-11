@@ -1,0 +1,5 @@
+use namespace maths;
+export pub module Math;
+define module Math as
+    pub fnc double(int x): int { return x * 3; }
+end
