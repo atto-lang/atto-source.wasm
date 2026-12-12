@@ -170,6 +170,8 @@ Read [isolation and roadmap](docs/ISOLATION.md), [portable guest builds](docs/PO
 
 ## Repository ownership and contribution routing
 
+See [shared standard-library adoption](docs/SHARED_STDLIB_ADOPTION.md) for source ownership, pinned integration and this backend’s rollout.
+
 **Belongs in this repository:** JavaScript-hosted Wasm execution, guest ABI integration and host-import contracts, worker/actor runtime, platform-native API adapters, and browser/Node.js/Bun/Deno integration tests (subject to target support).
 
 **Belongs elsewhere:** Rust compiler frontend and Wasm code generation (atto-source.rs); native Wasmtime execution and strict AOT (atto-source.wasmtime); JS lowering (atto-source.js); publishing/vendoring the deployed playground compiler (atto-playground). The legacy `aot-host/` copy is retained only pending verified migration/cutover to atto-source.wasmtime.
