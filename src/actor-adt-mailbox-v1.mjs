@@ -31,9 +31,24 @@ export class Mailbox {
   rollback(ticket){
     const entry=this.#entry(ticket);this.#pending.delete(ticket);this.#bytes-=entry.length;
   }
+  // Dequeue is not handler completion, durable settlement or application ACK.
+  poll(){
+    const entry=this.#queued[0];
+    if(!entry)return {kind:this.#closed?'closed_drained':'open_empty'};
+    const result={kind:'message',value:entry.value};
+    this.#queued.shift();this.#bytes-=entry.length;return result;
+  }
   receive(){
     const entry=this.#queued.shift();if(!entry)return undefined;
     this.#bytes-=entry.length;return entry.value;
+  }
+  // Graceful close retains committed DATA. Forced abort discards it.
+  // The count is not a per-message settlement receipt.
+  abort(){
+    this.close();
+    const discarded=this.#queued.length;
+    this.#queued.length=0;this.#bytes=0;
+    return discarded;
   }
   close(){
     this.#closed=true;for(const entry of this.#pending.values())this.#bytes-=entry.length;this.#pending.clear();
