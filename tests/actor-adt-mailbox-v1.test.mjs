@@ -75,3 +75,49 @@ test('reservation charges the internal view extent and accepts only ordinary sto
  assert.throws(()=>m.reserve(new Uint8Array(new SharedArrayBuffer(7))),RangeError);
  assert.deepEqual(m.stats(),before);
 });
+
+test('typed poll distinguishes ADT None, open empty and closed drained',()=>{
+ const m=new Mailbox(2,14);
+ assert.deepEqual(m.poll(),{kind:'open_empty'});
+ const t=m.reserve(none),u=m.reserve(none);
+ assert.deepEqual(m.poll(),{kind:'open_empty'});
+ m.commit(t);m.close();
+ assert.throws(()=>m.commit(u),/closed/);
+ assert.deepEqual(m.poll(),{kind:'message',value:{kind:'none'}});
+ assert.deepEqual(m.poll(),{kind:'closed_drained'});
+ assert.deepEqual(m.stats(),{reserved:0,queued:0,bytes:0,closed:true});
+});
+
+test('bounded differential lifecycle: 117649 six-operation traces',()=>{
+ const actions=7,depth=6;
+ for(let start=0;start<actions**depth;start++){
+  let code=start,closed=false,accepted=0,delivered=0,discarded=0;
+  const pending=new Set(),tickets=[],queue=[],m=new Mailbox(2,14);
+  for(let i=0;i<depth;i++){
+   const op=code%actions;code=Math.floor(code/actions);
+   if(op===0){
+    if(!closed&&pending.size+queue.length<2){
+     tickets.push(m.reserve(none));pending.add(tickets.length-1);
+    }else assert.throws(()=>m.reserve(none));
+   }else if(op===1||op===2){
+    if(tickets.length){
+     const j=tickets.length-1,act=()=>op===1?m.commit(tickets[j]):m.rollback(tickets[j]);
+     if(pending.has(j)){act();pending.delete(j);if(op===1){queue.push(j);accepted++;}}
+     else assert.throws(act);
+    }
+   }else if(op===3){
+    const result=m.poll();
+    if(queue.length){queue.shift();delivered++;assert.deepEqual(result,{kind:'message',value:{kind:'none'}});}
+    else assert.deepEqual(result,{kind:closed?'closed_drained':'open_empty'});
+   }else if(op===4){
+    m.close();closed=true;pending.clear();
+   }else if(op===5){
+    assert.equal(m.abort(),queue.length);discarded+=queue.length;queue.length=0;closed=true;pending.clear();
+   }else{
+    assert.throws(()=>m.reserve(Uint8Array.of(1)));
+   }
+   assert.deepEqual(m.stats(),{reserved:pending.size,queued:queue.length,bytes:7*(pending.size+queue.length),closed});
+   assert.equal(accepted,delivered+discarded+queue.length);
+  }
+ }
+});
