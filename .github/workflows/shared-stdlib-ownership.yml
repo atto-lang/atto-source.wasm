@@ -8,6 +8,9 @@ on:
       - 'alloc/**'
       - 'vendor/atto-stdlib/**'
       - 'docs/SHARED_STDLIB_ADOPTION.md'
+      - 'src/canonical-browser-compiler.mjs'
+      - 'tests/shared-stdlib-browser.test.mjs'
+      - 'tests/fixtures/shared-stdlib/**'
       - '.github/workflows/shared-stdlib-ownership.yml'
   push:
     branches: [main]
@@ -19,3 +22,50 @@ jobs:
     uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@8e8b77f53b81b9bf45cd339c8822b196af4a34c1
     with:
       tool_revision: '8e8b77f53b81b9bf45cd339c8822b196af4a34c1'
+  browser-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ATTO_BROWSER_COMPILER_HEAD: '7cd829fa3126b86fb09cca7a5f5434a37130f79f'
+      ATTO_BROWSER_COMPILER_TREE: '5d4398f7b40879e06f5475f6c5b83e4cc7f7a2f3'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-source.rs
+          ref: ${{ env.ATTO_BROWSER_COMPILER_HEAD }}
+          path: compiler
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-common-source
+          ref: f92499458e3ccb48de0f9e44eff568ce64e22a9e
+          path: common-source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify the compiler tree and bundled standard library
+        env:
+          EXPECTED_WASM_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_WASM_HEAD"
+          git rev-parse 'HEAD^{tree}'
+          test "$(git -C compiler rev-parse HEAD)" = "$ATTO_BROWSER_COMPILER_HEAD"
+          test "$(git -C compiler rev-parse 'HEAD^{tree}')" = "$ATTO_BROWSER_COMPILER_TREE"
+          cargo run --locked --manifest-path common-source/tools/shared-stdlib/Cargo.toml -- \
+            --compiler compiler audit --upstream common-source \
+            --upstream-ref refs/remotes/origin/feat/atto-shared-stdlib-wave2-20261210 --require-lock
+      - name: Build the browser compiler and execute its comparison guest
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.85.1 --profile minimal --target wasm32-unknown-unknown
+          (cd compiler && cargo +1.85.1 build --locked --release --target wasm32-unknown-unknown --lib)
+          export ATTO_BROWSER_COMPILER="$PWD/compiler/target/wasm32-unknown-unknown/release/atto_compiler.wasm"
+          export ATTO_BROWSER_COMPILER_SHA256="$(sha256sum "$ATTO_BROWSER_COMPILER" | cut -d ' ' -f1)"
+          ATTO_SHARED_STDLIB_BROWSER_REQUIRED=1 node --test tests/shared-stdlib-browser.test.mjs
