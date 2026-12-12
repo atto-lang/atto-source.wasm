@@ -1,0 +1,42 @@
+name: Node SQLite capability host v1
+on:
+  pull_request:
+    paths:
+      - 'runtime/sqlite-mutation-port-v1.node.mjs'
+      - 'runtime/sqlite-guest-admission-v1.node.mjs'
+      - 'tests/sqlite-guest-admission-v1.test.mjs'
+      - 'tests/sqlite-mutation-port-v1.test.mjs'
+      - 'tests/sqlite-mutation-fault-v1.test.mjs'
+      - 'verification/sqlite-native-differential.*'
+      - '.github/workflows/sqlite-mutation-port-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Actual Node SQLite and Wasm capability fixture
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          node --version
+          node --test tests/sqlite-mutation-port-v1.test.mjs tests/sqlite-mutation-fault-v1.test.mjs tests/sqlite-guest-admission-v1.test.mjs
+      - name: Checkout pinned public native provider
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: atto-lang/atto-db
+          ref: 72a78b82f57f25788572b9ed740622c277ff281b
+          path: .sqlite-provider
+          persist-credentials: false
+      - name: Execute native C and Node differential
+        run: |
+          set -euo pipefail
+          test "$(git -C .sqlite-provider rev-parse HEAD)" = "72a78b82f57f25788572b9ed740622c277ff281b"
+          node verification/sqlite-native-differential.mjs .sqlite-provider
